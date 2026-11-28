@@ -1,0 +1,193 @@
+# Hindsight Memory for bb
+
+A headless bb plugin. It gives bb agents access to a shared
+[Hindsight](https://github.com/vectorize-io/hindsight) memory bank over the
+Hindsight HTTP API. Any harness or machine with the same `apiUrl` and `bankId`
+reads and writes the same memory.
+
+## Requirements
+
+- bb 0.50 or newer.
+- A Hindsight server (API v1.3 or newer) that the machine running bb can reach.
+  The plugin does not start one.
+- Retain and reflect send text to the LLM providers that your Hindsight server
+  uses. See Safety.
+
+## Install
+
+```sh
+bb plugin install git:https://github.com/zom-2018/bb-plugin-hindsight-memory.git@^0.6.0
+bb plugin config hindsight-memory set apiUrl http://127.0.0.1:8888
+bb plugin config hindsight-memory set bankId my-bank
+```
+
+Writing, reflect and both automatic modes are off until you switch them on.
+Reload the plugin after changing `allowRetain` or `enableReflect`.
+
+## Tools
+
+| Tool | Endpoint | Enabled by |
+|---|---|---|
+| `hindsight_recall` | `POST /v1/default/banks/{bank}/memories/recall` | always |
+| `hindsight_reflect` | `POST /v1/default/banks/{bank}/reflect` | `enableReflect` |
+| `hindsight_retain` | `POST /v1/default/banks/{bank}/memories` | `allowRetain` |
+
+Which tools exist is fixed when the plugin loads: reload it after changing `allowRetain` or `enableReflect`. The other settings, including both auto switches, apply at once.
+
+## How agents use it
+
+bb has no hook that adds text to a turn, so the plugin adds a thread
+instruction instead (`bb.agents.configure`): recall once at the start of a task,
+treat results as notes, and use reflect or retain only when enabled. Whether the
+agent follows it is up to the model.
+
+## Provenance
+
+Every retained item (the tool and auto-retain) carries the origin in Hindsight
+`metadata` and uses the `shared` observation scope:
+
+| Key | Value | Source |
+|---|---|---|
+| `harness` | provider id, for example `pi-bolt`, `claude-code`; `unknown` if the thread was not seen | `configure`, dispatch hook, finished thread |
+| `machine` | name of the host the thread runs on (not the plugin's own host) | `configure`, dispatch hook |
+| `project_id` | bb project id | tool call, dispatch hook |
+| `thread_id` | bb thread id | tool call, finished thread |
+| `model`, `reasoning` | model and reasoning level of the turn; the session model if the turn names none | dispatch hook or queued row |
+
+Keys bb did not report are left out. Auto-retain freezes the values when the
+turn starts, so a steer with another model does not change them. Tags stay
+`source:bb` and `auto`: an extra tag per thread would split Hindsight's
+consolidation into one scope per tag set, and `shared` keeps one pool.
+
+Hindsight keeps `metadata` on the raw fact only. A recalled observation has
+none, but a recall with `include.source_facts` returns the raw facts it was
+built from. With `showSources` on, the plugin asks for them and appends a label
+to each note: `(src: claude-code@devbox | proj_… | thr_… | claude-haiku-5-5/low)`.
+Identical sources merge, at most two are listed, the rest is counted
+(`+3 more`). Values come from other clients, so each is cut to 64 characters
+and limited to letters, digits and `._:@/+-`.
+
+## Settings
+
+| Key | Default | Meaning |
+|---|---|---|
+| `apiUrl` | `http://127.0.0.1:8888` | Hindsight API base URL |
+| `bankId` | `bb` | memory bank shared by all clients |
+| `apiKey` | empty | optional bearer token, stored as a secret |
+| `allowRetain` | `false` | let agents write to the bank |
+| `enableReflect` | `false` | let agents call reflect (server-side LLM call) |
+| `timeoutMs` | `60000` | per-request timeout |
+| `autoRecall` | `false` | add recalled memory to each user message (see below) |
+| `autoRetain` | `false` | save each finished turn to the bank (see below) |
+| `showSources` | `false` | label each recalled note with its source (see Provenance); applies to the tool and auto-recall |
+
+## Automatic recall and retain
+
+Both are off by default. Switch them on with
+`bb plugin config hindsight-memory set autoRecall true` (or `autoRetain`).
+
+**autoRecall.** bb cannot rewrite a prompt in a hook, so the plugin holds the
+user's message with `message.dispatch`, recalls memory on `message.queued`,
+adds it to the queued message as an agent-only block (the agent sees it, the
+person does not), and asks core to dispatch again. Every failure sends the
+message on without memory. The message waits for the recall (at most 8 s) and
+shows as a queued card meanwhile. Steers, agent and system messages, and
+"Send now" are not enriched.
+
+The block stays in the thread's context for good, so it is kept small. It is
+cut to 3000 characters (lowest ranked notes go first, a line says how many were
+left out). A note already given to a thread is not added again; the memory of
+given notes is a window of the last 10 blocks, so after a long thread or a
+context compaction a note can come back. A message that finds only repeats goes
+on without a block.
+
+Rows of one grouped dispatch reach the agent as one message, so they share a
+ceiling of 3600 characters: a pair gets 1800 each, three or more rows get 1200
+each and only the first three rows of the group get a block at all (no recall is
+made for the rest). Hindsight answers recalls one after another, so a long queue
+of separate messages ran into the 8 s limit (measured: of 20 queued rows 12
+lost their memory). So at most 6 recalls per thread are on the way at once. A row
+over that waits for a slot, in order, for at most 8 s; if none frees up it goes on
+without memory (`reason=busy` in the log). The 8 s timeout of a recall starts
+when it is sent, so a row that waited still gets its full time. A message is held
+for 16 s at most. The limit is per thread and fixed in code (`MAX_CONCURRENT_RECALLS`).
+
+If bb changes the queued message while the recall runs (several messages
+waiting at once, for example a queue or a group), the plugin updates the newest
+version it was told about. If bb still refuses the update, it reads the message
+again and retries once, only when the message changed, still waits for this
+plugin and has no block yet. Anything else sends the message on without memory.
+
+**autoRetain.** When a turn finishes (`thread.idle`), the turn is saved as one
+entry, appended to a per-thread document:
+
+```
+User: <opening message>            (rows of a grouped dispatch: all of them, in order)
+
+User (steer): <steer>              (up to 5, each cut to 1500 characters)
+
+Assistant: <final answer>
+```
+
+The opening message is cut to 4000 characters and the answer to 6000. Only the
+last assistant message of the turn is saved, not tool calls or intermediate
+text. A message that only waits (held by auto-recall, queued behind a running
+turn) is saved when it is dispatched, not before. Messages written by agents
+or the system, hidden threads, empty answers and text that looks like a secret
+are skipped. The text goes to the server's LLM for fact extraction.
+
+Recalled notes are marked as background, not instructions, but they are still
+text from the bank: a poisoned memory can steer an agent. Keep the bank clean.
+
+## Logs
+
+`bb plugin logs hindsight-memory` shows one line per action with its result:
+
+```
+loaded: bank=bb api=http://127.0.0.1:8888 autoRecall=false autoRetain=false allowRetain=false enableReflect=false
+settings changed: autoRecall=true apiKey=set
+auto-recall: hold thread=thr_…
+auto-recall: memory added thread=thr_… row=… query_chars=48 results=5 block_chars=612 recall_ms=174 total_ms=190
+auto-recall: no memory found | failed (status=500 | error=…)
+auto-retain: saved thread=thr_… harness=claude-code chars=214 ms=35
+auto-retain: skipped thread=thr_… reason=hidden | no-answer | secret
+tool hindsight_recall: ok thread=thr_… bank=… results=3 ms=120
+```
+
+A log line never holds message text, queries, memory text, an answer, a server
+response body or the API key. An HTTP failure logs only the status. The
+settings line names a changed secret as `apiKey=set` or `unset`.
+
+## Safety
+
+- Retain refuses text that matches common key and token shapes, and sends nothing.
+  This is a heuristic, not a secret scanner.
+- Errors come back as `isError` results. The API key never appears in them.
+- Retain and reflect send text to LLM providers configured on the Hindsight server.
+
+## Layout
+
+- `server.ts`: plugin factory, settings and tool registration.
+- `lib/auto.ts`: auto-recall and auto-retain hooks.
+- `lib/prompt.ts`: prompt text helpers and the memory block format.
+- `lib/log.ts`: log line helpers: fields, error reasons, API origin.
+- `lib/provenance.ts`: per-thread facts, retain metadata, source labels for recall.
+- `lib/shown.ts`: which recalled notes a thread already got.
+- `lib/limit.ts`: a counting semaphore per key (recalls per thread).
+- `lib/hindsight-client.ts`: HTTP client, timeout, error mapping.
+- `lib/secret-guard.ts`: secret-shape check used before retain.
+- `test/hindsight.test.ts`, `test/auto.test.ts`, `test/logs.test.ts`, `test/provenance.test.ts`, `test/recall-limits.test.ts`, `test/retain-turns.test.ts`, `test/recall-race.test.ts`, `test/recall-group.test.ts`, `test/limit.test.ts`, `test/recall-concurrency.test.ts`: tests against a local mock HTTP server and the SDK fake host. They never call a live API.
+
+## Development
+
+```sh
+npm install
+npx vitest run
+npx tsc --noEmit
+bb plugin build .
+bb plugin publish --check
+```
+
+## License
+
+MIT, see `LICENSE`.

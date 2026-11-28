@@ -1,0 +1,404 @@
+// Automatic recall and retain, built on bb's official extension points.
+//
+// Auto-recall. bb has no hook that rewrites a prompt. `message.dispatch` can
+// only proceed, wait or reject, so the plugin waits, edits the queued row, and
+// asks core to ask again:
+//   dispatch hook: wait -> message.queued -> recall -> queuedMessages.update
+//   (agent-only block) -> recheck -> dispatch hook: proceed.
+// Every failure ends in `proceed` without memory. The message is never lost.
+// The block is part of the message and stays in the thread's context, so it has
+// a size ceiling and a note is not added twice within a thread (lib/shown.ts).
+//
+// Auto-retain. A turn is what the user said (the opening message, or the rows of
+// one grouped dispatch), the steers that joined it, and the final answer.
+// `message.dispatch` and `message.dispatched` collect the user's text,
+// `thread.idle` pairs it with the assistant's answer and saves the turn.
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { withClient, type HindsightConnection } from "./hindsight-client";
+import { KeyedLimiter } from "./limit";
+import { errorFields, kv } from "./log";
+import { MAX_BLOCK_CHARS, formatMemoryBlock, hasMemoryBlock, visibleText } from "./prompt";
+import { provenanceMetadata, sourceOf, type FactsStore } from "./provenance";
+import { findSecretLike } from "./secret-guard";
+import { ShownNotes, noteKey } from "./shown";
+
+const AUTO_RECALL_TIMEOUT_MS = 8000;
+// Hindsight answers recalls one after another. Measured on a live bank: 20 rows
+// queued at once, the first 7 got memory, 12 lost it to the 8 s timeout. At most
+// MAX_CONCURRENT_RECALLS are on the way per thread; the others wait for a slot
+// up to SLOT_WAIT_MS. A held message waits at most SLOT_WAIT_MS + the recall timeout.
+const MAX_CONCURRENT_RECALLS = 6;
+const SLOT_WAIT_MS = 8000;
+const MIN_QUERY_CHARS = 8;
+const MAX_QUERY_CHARS = 500;
+const AUTO_RECALL_MAX_TOKENS = 1024;
+const AUTO_RECALL_MAX_RESULTS = 8;
+const SOURCE_FACTS_TOKENS = 2048;
+const MAX_USER_CHARS = 4000;
+const MAX_STEERS = 5;
+const MAX_STEER_CHARS = 1500;
+const MAX_ASSISTANT_CHARS = 6000;
+const MAX_TRACKED = 1000;
+const MAX_UPDATE_RETRIES = 1;
+// The rows of one grouped dispatch reach the agent as one message. Their blocks
+// share this ceiling (a little above the single-message one: every block repeats
+// the header). A row gets at least MIN_GROUP_ROW_CHARS, so a group serves at
+// most GROUP_BLOCK_CHARS / MIN_GROUP_ROW_CHARS rows and the rest get no block.
+const GROUP_BLOCK_CHARS = 3600;
+const MIN_GROUP_ROW_CHARS = 1200;
+
+export interface AutoDeps {
+  /** Live settings: read on every call, so a toggle works without a reload. */
+  cfg(): { autoRecall: boolean; autoRetain: boolean; showSources: boolean; bankId: string };
+  conn(): HindsightConnection;
+  /** What bb told us about each thread: shared with the tools. */
+  facts: FactsStore;
+  /** Limits on recalls per thread. Tests make them small; the plugin uses the defaults. */
+  limits?: { perThread?: number; slotWaitMs?: number };
+}
+
+/** The turn that is running: what the user said and where it runs, frozen when it starts. */
+interface Turn {
+  /** Text of the messages that started the turn: one, or the rows of a grouped dispatch. */
+  opening: string[];
+  /** Text of messages that joined the running turn. */
+  steers: string[];
+  machine?: string;
+  projectId?: string;
+  model?: string;
+  reasoning?: string;
+}
+
+type DispatchKind = "start-turn" | "join-turn";
+
+const PROCEED = { action: "proceed" } as const;
+
+function track<V>(map: Map<string, V>, key: string, value: V) {
+  map.delete(key); // re-insert so the oldest key is evicted first
+  map.set(key, value);
+  if (map.size > MAX_TRACKED) map.delete(map.keys().next().value as string);
+}
+
+function addText(list: string[], text: string) {
+  if (text && !list.includes(text)) list.push(text);
+}
+
+export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
+  type QueuedRow = Parameters<Parameters<typeof bb.events.on<"message.queued">>[1]>[0]["entry"];
+  const settled = new Map<string, true>(); // queued rows we are done with, enriched or not
+  const inflight = new Set<string>();
+  // Newest version of a row that was re-queued while its recall was running.
+  const newest = new Map<string, QueuedRow>();
+  const shown = new ShownNotes();
+  const limiter = new KeyedLimiter(deps.limits?.perThread ?? MAX_CONCURRENT_RECALLS);
+  const slotWaitMs = deps.limits?.slotWaitMs ?? SLOT_WAIT_MS;
+  const turns = new Map<string, Turn>(); // thread -> the turn now running
+  const rowKind = new Map<string, DispatchKind>(); // queued row -> how its dispatch will reach the provider
+  const groupOf = new Map<string, readonly string[]>(); // queued row -> ids of its grouped dispatch, in queue order
+
+  const recheck = () =>
+    bb.experimental_hooks
+      .recheck("message.dispatch")
+      .catch((err) => bb.log.warn(`recheck failed: ${kv(errorFields(err))}`));
+
+  function beginTurn(threadId: string, row?: { model?: string | null; reasoningLevel?: string | null }): Turn {
+    const f = deps.facts.get(threadId);
+    const turn: Turn = {
+      opening: [],
+      steers: [],
+      machine: f?.machine,
+      projectId: f?.projectId,
+      model: row?.model ?? f?.model ?? f?.sessionModel,
+      reasoning: row?.reasoningLevel ?? f?.reasoning,
+    };
+    track(turns, threadId, turn);
+    return turn;
+  }
+
+  type DispatchContext = Parameters<Parameters<typeof bb.experimental_hooks.on<"message.dispatch">>[1]>[0];
+
+  // What auto-retain learns from a dispatch that goes ahead. A message that only
+  // waits for something is not a turn yet, so it is not noted.
+  function observeDispatch(ctx: DispatchContext) {
+    const threadId = ctx.thread.id;
+    for (const row of ctx.queuedMessages) track(rowKind, row.id, ctx.attempt);
+    // A queued row adds its own text in `message.dispatched`. Only a message
+    // that never was a row is read here.
+    const text = ctx.queuedMessages.length === 0 && ctx.initiator === "user" ? visibleText(ctx.input.blocks) : "";
+    if (ctx.attempt === "start-turn") {
+      // A message that arrives while a turn runs belongs to a later turn. Its
+      // row dispatches later and `message.dispatched` notes it then.
+      if (ctx.thread.status === "active") return;
+      addText(beginTurn(threadId).opening, text);
+      return;
+    }
+    // A steer joins the running turn. Without a turn of ours there is nothing to join.
+    const turn = turns.get(threadId);
+    if (turn) addText(turn.steers, text);
+  }
+
+  function holdForRecall(ctx: DispatchContext) {
+    if (ctx.initiator !== "user" || ctx.attempt !== "start-turn") return null;
+    if (visibleText(ctx.input.blocks).length < MIN_QUERY_CHARS) return null;
+    const rows = ctx.queuedMessages;
+    if (rows.length > 0 && rows.every((r) => settled.has(r.id) || hasMemoryBlock(r.content))) return null;
+    // The hook sees the whole group before its rows are queued on us.
+    if (rows.length > 1) {
+      const group = rows.map((r) => r.id);
+      for (const id of group) track(groupOf, id, group);
+    }
+    bb.log.info(`auto-recall: hold ${kv({ thread: ctx.thread.id })}`);
+    return {
+      action: "wait",
+      reason: "Загружаю память Hindsight…",
+      // Safety net: core asks again even if our handler never finishes.
+      recheckAt: Date.now() + slotWaitMs + AUTO_RECALL_TIMEOUT_MS,
+    } as const;
+  }
+
+  bb.experimental_hooks.on("message.dispatch", (ctx) => {
+    const cfg = deps.cfg();
+    // Where the thread runs and which model starts this turn. A steer joins a
+    // running turn, so it does not change the model of the turn.
+    deps.facts.update(ctx.thread.id, {
+      harness: ctx.thread.providerId,
+      machine: ctx.host?.name,
+      projectId: ctx.project?.id,
+      ...(ctx.attempt === "start-turn"
+        ? { model: ctx.requestedExecution.model, reasoning: ctx.requestedExecution.reasoningLevel }
+        : {}),
+    });
+    const hold = cfg.autoRecall ? holdForRecall(ctx) : null;
+    if (hold) return hold;
+    if (cfg.autoRetain) observeDispatch(ctx);
+    return PROCEED;
+  });
+
+  const waitsForUs = (row: QueuedRow) => row.waitingOn?.kind === "plugin" && row.waitingOn.pluginId === bb.pluginId;
+
+  /**
+   * Adds the memory block to the queued row. The row can change while the
+   * recall runs: a recheck started by a sibling row re-queues every row that
+   * waits for us, and bb then refuses an update made against the old version.
+   * So the update goes against the newest version we know. After a refusal the
+   * row is read again and the update is retried, once, when the row changed
+   * and still waits for us and has no block yet. Anything else fails open.
+   * Returns how many retries were needed.
+   */
+  async function addBlock(entry: QueuedRow, block: string): Promise<number> {
+    const latest = newest.get(entry.id);
+    let row = latest && latest.updatedAt > entry.updatedAt ? latest : entry;
+    for (let retries = 0; ; retries++) {
+      try {
+        await bb.sdk.threads.queuedMessages.update({
+          threadId: row.threadId,
+          queuedMessageId: row.id,
+          expectedUpdatedAt: row.updatedAt,
+          input: [...row.content, { type: "text", text: block, mentions: [], visibility: "agent-only" }],
+        });
+        return retries;
+      } catch (err) {
+        if (retries >= MAX_UPDATE_RETRIES) throw err;
+        let rows: readonly QueuedRow[];
+        try {
+          rows = await bb.sdk.threads.queuedMessages.list({ threadId: row.threadId });
+        } catch {
+          throw err; // the first refusal is the reason worth logging
+        }
+        const current = rows.find((r) => r.id === row.id);
+        if (!current || !waitsForUs(current) || hasMemoryBlock(current.content) || current.updatedAt === row.updatedAt) {
+          throw err;
+        }
+        row = current;
+      }
+    }
+  }
+
+  /** Ceiling for the block of this row, or null when its group has no room left for it. */
+  function blockCeiling(rowId: string): { maxChars: number | null; group: number } {
+    const group = groupOf.get(rowId);
+    if (!group || group.length < 2) return { maxChars: MAX_BLOCK_CHARS, group: 1 };
+    const slots = Math.min(group.length, Math.floor(GROUP_BLOCK_CHARS / MIN_GROUP_ROW_CHARS));
+    if (group.indexOf(rowId) >= slots) return { maxChars: null, group: group.length };
+    return { maxChars: Math.floor(GROUP_BLOCK_CHARS / slots), group: group.length };
+  }
+
+  // The timeout of the request starts here, after the slot was taken, so a row
+  // that waited for its turn still gets the full time for its own recall.
+  function recallOnce(bankId: string, query: string, showSources: boolean) {
+    const conn = { ...deps.conn(), timeoutMs: AUTO_RECALL_TIMEOUT_MS };
+    return withClient(conn, (client, signal) =>
+      client.recall(bankId, query, {
+        budget: "low",
+        maxTokens: AUTO_RECALL_MAX_TOKENS,
+        ...(showSources ? { includeSourceFacts: true, maxSourceFactsTokens: SOURCE_FACTS_TOKENS } : {}),
+        signal,
+      }),
+    );
+  }
+
+  async function enrich(entry: QueuedRow) {
+    const query = visibleText(entry.content).slice(0, MAX_QUERY_CHARS);
+    if (query.length < MIN_QUERY_CHARS) return;
+    const { maxChars, group } = blockCeiling(entry.id);
+    if (maxChars === null) {
+      bb.log.info(`auto-recall: skipped ${kv({ thread: entry.threadId, row: entry.id, reason: "group-limit", group })}`);
+      return;
+    }
+    const who = { thread: entry.threadId, row: entry.id };
+    const started = Date.now();
+    const release = await limiter.acquire(entry.threadId, slotWaitMs);
+    const waitMs = Date.now() - started;
+    if (!release) {
+      bb.log.info(`auto-recall: skipped ${kv({ ...who, reason: "busy", wait_ms: waitMs })}`);
+      return;
+    }
+    let data: Awaited<ReturnType<typeof recallOnce>>;
+    let recallMs: number;
+    const { bankId, showSources } = deps.cfg();
+    try {
+      // Switched off while this row waited for its slot: do not start a new recall.
+      if (!deps.cfg().autoRecall) {
+        bb.log.info(`auto-recall: skipped ${kv({ ...who, reason: "disabled", wait_ms: waitMs })}`);
+        return;
+      }
+      const recallStarted = Date.now();
+      data = await recallOnce(bankId, query, showSources);
+      recallMs = Date.now() - recallStarted;
+    } finally {
+      release();
+    }
+    const all = data.results ?? [];
+    const unseen = all.filter((r) => !shown.has(entry.threadId, noteKey(r)));
+    const repeats = all.length - unseen.length;
+    const candidates = unseen.slice(0, AUTO_RECALL_MAX_RESULTS);
+    if (candidates.length === 0) {
+      const what = all.length === 0 ? "no memory found" : "no new memory";
+      bb.log.info(`auto-recall: ${what} ${kv({ ...who, query_chars: query.length, results: all.length, repeats, wait_ms: waitMs, recall_ms: recallMs })}`);
+      return;
+    }
+    const block = formatMemoryBlock(
+      candidates.map((r) => ({ ...r, source: showSources ? sourceOf(r, data.source_facts) : null })),
+      bankId,
+      maxChars,
+    );
+    // Only notes that are in the block count as given. The ones the ceiling cut may come next time.
+    // Counted before the update: a row recalled at the same moment must not pick them too.
+    const given = shown.add(entry.threadId, candidates.slice(0, block.shown).map(noteKey));
+    let retries: number;
+    try {
+      retries = await addBlock(entry, block.text);
+    } catch (err) {
+      shown.drop(entry.threadId, given);
+      throw err;
+    }
+    bb.log.info(
+      `auto-recall: memory added ${kv({ ...who, ...(group > 1 ? { group } : {}), query_chars: query.length, results: block.shown, repeats, omitted: candidates.length - block.shown, block_chars: block.text.length, retries, wait_ms: waitMs, recall_ms: recallMs, total_ms: Date.now() - started })}`,
+    );
+  }
+
+  bb.events.on("message.queued", async ({ entry }) => {
+    if (!deps.cfg().autoRecall) return;
+    if (entry.waitingOn?.kind !== "plugin" || entry.waitingOn.pluginId !== bb.pluginId) return;
+    if (settled.has(entry.id)) return;
+    if (inflight.has(entry.id)) {
+      // A re-queue while the recall runs: remember the newest version for the update.
+      const known = newest.get(entry.id);
+      if (!known || entry.updatedAt > known.updatedAt) track(newest, entry.id, entry);
+      return;
+    }
+    inflight.add(entry.id);
+    const started = Date.now();
+    try {
+      await enrich(entry);
+    } catch (err) {
+      bb.log.warn(
+        `auto-recall: failed ${kv({ thread: entry.threadId, row: entry.id, ms: Date.now() - started, ...errorFields(err) })}`,
+      );
+    } finally {
+      inflight.delete(entry.id);
+      newest.delete(entry.id);
+      track(settled, entry.id, true);
+      await recheck();
+    }
+  });
+
+  bb.events.on("message.dispatched", ({ entry }) => {
+    if (!deps.cfg().autoRetain) return;
+    const kind = rowKind.get(entry.id) ?? "start-turn"; // a row the hook never saw (Send now, restart) opens a turn
+    rowKind.delete(entry.id);
+    const text = entry.initiator === "user" ? visibleText(entry.content) : "";
+    if (kind === "join-turn") {
+      const turn = turns.get(entry.threadId);
+      if (turn) addText(turn.steers, text);
+      return;
+    }
+    // The hook began the turn for this dispatch. Rows of a grouped dispatch all land in it.
+    const turn = turns.get(entry.threadId) ?? beginTurn(entry.threadId, entry);
+    if (entry.model) turn.model = entry.model;
+    if (entry.reasoningLevel) turn.reasoning = entry.reasoningLevel;
+    addText(turn.opening, text);
+  });
+
+  bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
+    if (!deps.cfg().autoRetain) return;
+    const turn = turns.get(thread.id);
+    turns.delete(thread.id);
+    const answer = lastAssistantText?.trim();
+    const who = { thread: thread.id };
+    if (!turn || turn.opening.length === 0) {
+      bb.log.debug(`auto-retain: no pending turn ${kv(who)}`);
+      return;
+    }
+    if (thread.visibility === "hidden" || !answer) {
+      bb.log.info(`auto-retain: skipped ${kv({ ...who, reason: thread.visibility === "hidden" ? "hidden" : "no-answer" })}`);
+      return;
+    }
+    const userPart = turn.opening.join("\n\n").slice(0, MAX_USER_CHARS);
+    const steers = turn.steers.slice(0, MAX_STEERS).map((s) => s.slice(0, MAX_STEER_CHARS));
+    const answerPart = answer.slice(0, MAX_ASSISTANT_CHARS);
+    const content = [`User: ${userPart}`, ...steers.map((s) => `User (steer): ${s}`), `Assistant: ${answerPart}`].join("\n\n");
+    const leak = findSecretLike(content);
+    if (leak) {
+      bb.log.warn(`auto-retain: skipped ${kv({ ...who, reason: "secret", kind: leak })}`);
+      return;
+    }
+    const started = Date.now();
+    const metadata = provenanceMetadata({
+      harness: thread.providerId,
+      machine: turn.machine,
+      projectId: turn.projectId ?? thread.projectId,
+      threadId: thread.id,
+      model: turn.model,
+      reasoning: turn.reasoning,
+    });
+    try {
+      await withClient(deps.conn(), (client, signal) =>
+        client.retain(deps.cfg().bankId, content, {
+          documentId: thread.id,
+          updateMode: "append",
+          context: "bb thread",
+          tags: ["source:bb", "auto"],
+          metadata,
+          // One shared pool of observations: the origin stays on the raw facts.
+          observationScopes: "shared",
+          async: true,
+          signal,
+        }),
+      );
+      bb.log.info(
+        `auto-retain: saved ${kv({ ...who, harness: thread.providerId, chars: content.length, user_chars: userPart.length, steers: steers.length, answer_chars: answerPart.length, ms: Date.now() - started })}`,
+      );
+    } catch (err) {
+      bb.log.warn(`auto-retain: failed ${kv({ ...who, ms: Date.now() - started, ...errorFields(err) })}`);
+    }
+  });
+
+  // Rows waiting on us would stay queued after the switch-off: ask core again.
+  return {
+    releaseWaitingRows: () => {
+      bb.log.info("auto-recall: released waiting rows");
+      return recheck();
+    },
+  };
+}

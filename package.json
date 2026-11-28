@@ -1,0 +1,60 @@
+{
+  "name": "bb-plugin-hindsight-memory",
+  "version": "0.6.0",
+  "description": "Shared Hindsight memory for bb agents: recall, reflect and optional retain over the Hindsight HTTP API.",
+  "license": "MIT",
+  "author": {
+    "name": "zom-2018",
+    "url": "https://github.com/zom-2018"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zom-2018/bb-plugin-hindsight-memory.git"
+  },
+  "homepage": "https://github.com/zom-2018/bb-plugin-hindsight-memory#readme",
+  "bugs": {
+    "url": "https://github.com/zom-2018/bb-plugin-hindsight-memory/issues"
+  },
+  "keywords": [
+    "bb",
+    "bb-plugin",
+    "hindsight",
+    "memory",
+    "long-term-memory",
+    "recall",
+    "reflect",
+    "agents",
+    "context"
+  ],
+  "type": "module",
+  "engines": {
+    "bb": ">=0.50",
+    "bbPluginSdk": ">=0.6.205"
+  },
+  "bb": {
+    "name": "Hindsight Memory",
+    "description": "Recall facts and decisions from a shared Hindsight memory in every thread, and save new ones from your agents.",
+    "branding": {
+      "icon": "Brain"
+    },
+    "server": "./server.ts"
+  },
+  "bbMarketplace": {
+    "category": "memory-and-context"
+  },
+  "dependencies": {
+    "@vectorize-io/hindsight-client": "^1.3.0",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.205",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.3.3",
+    "better-sqlite3": "^12.0.0",
+    "cron-parser": "^5.5.0",
+    "hono": "^4.11.9",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.0"
+  }
+}

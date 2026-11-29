@@ -177,6 +177,7 @@ describe("hindsight_retain", () => {
           tags: ["topic:shopping", "source:bb"],
           metadata: { harness: "unknown", thread_id: "thread-test", project_id: "project-test" },
           observation_scopes: "shared",
+          strategy: "conversation",
         },
       ],
       async: false,

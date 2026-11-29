@@ -199,6 +199,7 @@ export default async function plugin(bb: BbPluginApi) {
                 tags: [...(args.tags ?? []), "source:bb"],
                 metadata: retainMetadata(ctx.threadId, ctx.projectId),
                 observationScopes: "shared",
+                strategy: "conversation",
                 async: false,
                 signal,
               }),

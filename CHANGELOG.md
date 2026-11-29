@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1
+
+- Auto-retain asks Hindsight for the bank's `conversation` retain strategy, so a finished turn is extracted as a dialogue (the settled outcome) and not as a standalone document. The `hindsight_retain` tool keeps the bank's default strategy: a note is not a dialogue. A bank without a `conversation` strategy uses its defaults.
+
 ## 0.6.0
 
 - First public release.

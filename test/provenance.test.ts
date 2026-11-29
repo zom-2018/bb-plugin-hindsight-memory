@@ -164,6 +164,15 @@ describe("auto-retain: shared scopes and provenance metadata", () => {
     return load({ autoRetain: true });
   }
 
+  it("asks the bank to extract the turn with its conversation strategy", async () => {
+    const harness = await loadRetain();
+    await runHook(harness, dispatchCtx({ thread: idleThread(), ...host }));
+
+    await finishTurn(harness, "готово");
+
+    expect(mock.requests[0].body.items[0].strategy).toBe("conversation");
+  });
+
   it("sends the shared scope and the full provenance of the turn", async () => {
     const harness = await loadRetain();
     await runHook(

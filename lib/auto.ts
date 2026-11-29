@@ -382,6 +382,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
           metadata,
           // One shared pool of observations: the origin stays on the raw facts.
           observationScopes: "shared",
+          // The bank's dialogue extraction rules: fewest facts, final outcome only.
+          strategy: "conversation",
           async: true,
           signal,
         }),

@@ -59,6 +59,10 @@ turn starts, so a steer with another model does not change them. Tags stay
 `source:bb` and `auto`: an extra tag per thread would split Hindsight's
 consolidation into one scope per tag set, and `shared` keeps one pool.
 
+Auto-retain also sends `strategy: "conversation"`: Hindsight extracts the turn
+with the bank's `conversation` retain strategy when the bank defines one. The
+`hindsight_retain` tool sends no strategy, so a note gets the bank's default.
+
 Hindsight keeps `metadata` on the raw fact only. A recalled observation has
 none, but a recall with `include.source_facts` returns the raw facts it was
 built from. With `showSources` on, the plugin asks for them and appends a label

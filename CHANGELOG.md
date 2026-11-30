@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1
+
+- The secret guard also refuses a browser cookie export (JSON with `httpOnly`/`hostOnly`/`sameSite` and a `value`), a `Cookie:` header and a JWT. Before, a pasted cookie export went into auto-retain whole.
+
 ## 0.7.0
 
 - New settings for the thresholds below: `minReranker`, `minRerankerOtherProject`, `minRerankerShortNote`, `shortQueryChars`, `minFollowUpChars`. They apply at once, without a reload.

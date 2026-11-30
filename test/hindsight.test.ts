@@ -186,12 +186,30 @@ describe("hindsight_retain", () => {
     expect(textOf(result)).toBe(`Принято в банк ${BANK}: факты извлекаются в фоне.`);
   });
 
+  it("keeps a note that only names a credential, not its value", async () => {
+    mock.reply(() => ({ body: { success: true, bank_id: BANK, items_count: 1, async: true } }));
+    const harness = await load({ apiUrl: mock.url, bankId: BANK, allowRetain: true });
+
+    const result = await harness.behavior.callAgentTool("hindsight_retain", {
+      content: "Доступ к X хранится в Env Catalog как TWITTER_AUTH_TOKEN и TWITTER_CT0; cookie auth_token берётся из браузера.",
+    });
+
+    expect(isErrorResult(result)).toBe(false);
+    expect(mock.requests).toHaveLength(1);
+  });
+
   it.each([
     ["OpenAI-style key", `sk-${"a".repeat(32)}`],
     ["GitHub token", `ghp_${"b".repeat(36)}`],
     ["AWS access key id", `AKIA${"C".repeat(16)}`],
     ["private key block", "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"],
     ["bearer header", "Authorization: Bearer abcdefghijklmnop"],
+    [
+      "browser cookie export",
+      '[ { "domain": ".x.com", "httpOnly": true, "name": "auth_token", "path": "/", "value": "0f3c9a1b7e2d4c6a8b0e1f2a3b4c5d6e7f8a9b0c" } ]',
+    ],
+    ["Cookie header", "Cookie: session=0f3c9a1b7e2d4c6a8b0e; ct0=abcdef0123456789abcdef"],
+    ["JWT", `token eyJhbGciOiJIUzI1NiJ9.${"eyJzdWIiOiIxIn0"}.${"a".repeat(30)}`],
   ])("refuses %s without sending a request", async (_label, sample) => {
     const harness = await load({ apiUrl: mock.url, bankId: BANK, allowRetain: true });
 

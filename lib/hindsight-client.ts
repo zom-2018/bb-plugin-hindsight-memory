@@ -22,7 +22,7 @@ export class HindsightError extends Error {
 }
 
 const MAX_ERROR_BODY = 300;
-const USER_AGENT = "bb-plugin-hindsight-memory/0.6.2";
+const USER_AGENT = "bb-plugin-hindsight-memory/0.7.0";
 
 function redact(text: string, secret: string): string {
   return secret ? text.split(secret).join("***") : text;

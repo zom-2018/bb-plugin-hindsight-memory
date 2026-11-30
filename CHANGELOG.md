@@ -1,7 +1,8 @@
 # Changelog
 
-## 0.6.2
+## 0.7.0
 
+- New settings for the thresholds below: `minReranker`, `minRerankerOtherProject`, `minRerankerShortNote`, `shortQueryChars`, `minFollowUpChars`. They apply at once, without a reload.
 - Auto-retain also saves the answer of a turn no user message started: a turn woken by a background task, a workflow or an agent message. The answer goes into the thread's document without a `User:` part. Answers shorter than 240 characters (progress lines) are skipped.
 - Auto-recall builds the query for a short message (under 40 characters, such as "Продолжай") from the thread title, the end of the last answer and the message.
 - Auto-recall drops notes the reranker scored below 0.3, and notes from another project below 0.6. A note with no score or no known project is kept on the usual floor.

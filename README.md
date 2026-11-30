@@ -84,6 +84,11 @@ and limited to letters, digits and `._:@/+-`.
 | `autoRecall` | `false` | add recalled memory to each user message (see below) |
 | `autoRetain` | `false` | save each finished turn to the bank (see below) |
 | `showSources` | `false` | label each recalled note with its source (see Provenance); applies to the tool and auto-recall |
+| `minReranker` | `0.3` | auto-recall: drop notes the reranker scored lower |
+| `minRerankerOtherProject` | `0.6` | auto-recall: floor for a note from another bb project |
+| `minRerankerShortNote` | `0.5` | auto-recall: floor for an observation under 60 characters with no source text |
+| `shortQueryChars` | `40` | auto-recall: a shorter message is searched with the thread title and the end of the last answer |
+| `minFollowUpChars` | `240` | auto-retain: shortest answer saved from a turn no user message started |
 
 ## Automatic recall and retain
 

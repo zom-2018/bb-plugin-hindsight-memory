@@ -10,7 +10,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { HindsightError, withClient, type HindsightConnection } from "./lib/hindsight-client";
-import { registerAuto } from "./lib/auto";
+import { DEFAULT_THRESHOLDS, registerAuto } from "./lib/auto";
 import { errorFields, kv, originOf } from "./lib/log";
 import { formatNoteLine } from "./lib/prompt";
 import { FactsStore, provenanceMetadata, sourceOf } from "./lib/provenance";
@@ -47,6 +47,31 @@ export default async function plugin(bb: BbPluginApi) {
       type: "boolean",
       label: "Auto-retain: save each finished turn to the bank (text goes to the server's LLM)",
       default: false,
+    },
+    minReranker: {
+      type: "number",
+      label: "Auto-recall: lowest reranker score for a note (0-1)",
+      default: DEFAULT_THRESHOLDS.minReranker,
+    },
+    minRerankerOtherProject: {
+      type: "number",
+      label: "Auto-recall: lowest score for a note from another project (0-1)",
+      default: DEFAULT_THRESHOLDS.minRerankerOtherProject,
+    },
+    minRerankerShortNote: {
+      type: "number",
+      label: "Auto-recall: lowest score for a one-line observation with no source text (0-1)",
+      default: DEFAULT_THRESHOLDS.minRerankerShortNote,
+    },
+    shortQueryChars: {
+      type: "number",
+      label: "Auto-recall: a message shorter than this is searched with the thread title and last answer",
+      default: DEFAULT_THRESHOLDS.shortQueryChars,
+    },
+    minFollowUpChars: {
+      type: "number",
+      label: "Auto-retain: shortest answer saved from a turn no user started",
+      default: DEFAULT_THRESHOLDS.minFollowUpChars,
     },
     showSources: {
       type: "boolean",

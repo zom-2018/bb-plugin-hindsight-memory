@@ -31,22 +31,11 @@ const MAX_CONCURRENT_RECALLS = 6;
 const SLOT_WAIT_MS = 8000;
 const MIN_QUERY_CHARS = 8;
 const MAX_QUERY_CHARS = 500;
-// A message shorter than this ("Продолжай", "я выключил уже") says too little to search
-// by: the thread title and the end of the last answer go in front of it.
-const SHORT_QUERY_CHARS = 40;
 const CONTEXT_ANSWER_CHARS = 300;
-// Reranker floors, measured on the live bank: noise scored 0.01-0.25, useful
-// notes 0.3-1.0. A note from another project must be clearly on topic.
-const MIN_RERANKER = 0.3;
-const MIN_RERANKER_OTHER_PROJECT = 0.6;
 // A one-line observation ("Merge остановлен.") means little alone. It gets the text of
 // its longest source fact; without one it must score clearly higher.
 const SHORT_NOTE_CHARS = 60;
 const NOTE_CONTEXT_CHARS = 200;
-const MIN_RERANKER_SHORT_NOTE = 0.5;
-// The answer of a turn no user started is often a progress line ("Замер идёт
-// в фоне"). Measured on live threads: progress lines 59-218 chars, reports 465+.
-const MIN_FOLLOW_UP_CHARS = 240;
 const AUTO_RECALL_MAX_TOKENS = 1024;
 const AUTO_RECALL_MAX_RESULTS = 8;
 const SOURCE_FACTS_TOKENS = 2048;
@@ -63,9 +52,35 @@ const MAX_UPDATE_RETRIES = 1;
 const GROUP_BLOCK_CHARS = 3600;
 const MIN_GROUP_ROW_CHARS = 1200;
 
+/**
+ * Tunable floors, read on every call. The defaults were measured on a
+ * live bank: noise scored 0.01-0.25 by the reranker, useful notes 0.3-1.0;
+ * progress lines of follow-up turns were 59-218 chars, reports 465+.
+ */
+export interface Thresholds {
+  /** Reranker floor for a note. */
+  minReranker: number;
+  /** Floor for a note from another project. */
+  minRerankerOtherProject: number;
+  /** Floor for a one-line observation with no source text to explain it. */
+  minRerankerShortNote: number;
+  /** A message shorter than this is searched with the thread title and the end of the last answer. */
+  shortQueryChars: number;
+  /** The answer of a turn no user started is saved only from this length on. */
+  minFollowUpChars: number;
+}
+
+export const DEFAULT_THRESHOLDS: Thresholds = {
+  minReranker: 0.3,
+  minRerankerOtherProject: 0.6,
+  minRerankerShortNote: 0.5,
+  shortQueryChars: 40,
+  minFollowUpChars: 240,
+};
+
 export interface AutoDeps {
   /** Live settings: read on every call, so a toggle works without a reload. */
-  cfg(): { autoRecall: boolean; autoRetain: boolean; showSources: boolean; bankId: string };
+  cfg(): { autoRecall: boolean; autoRetain: boolean; showSources: boolean; bankId: string } & Thresholds;
   conn(): HindsightConnection;
   /** What bb told us about each thread: shared with the tools. */
   facts: FactsStore;
@@ -259,7 +274,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
   }
 
   function queryFor(threadId: string, text: string): string {
-    if (text.length >= SHORT_QUERY_CHARS) return text.slice(0, MAX_QUERY_CHARS);
+    if (text.length >= deps.cfg().shortQueryChars) return text.slice(0, MAX_QUERY_CHARS);
     const answer = lastAnswers.get(threadId)?.slice(-CONTEXT_ANSWER_CHARS) ?? "";
     const context = [titles.get(threadId), answer].filter(Boolean).join("\n");
     if (!context) return text;
@@ -273,7 +288,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     const projects = projectsOf(r, sourceFacts);
     const foreign = projectId !== undefined && projects.size > 0 && !projects.has(projectId);
     const bare = r.text.length < SHORT_NOTE_CHARS && !noteContext(r, sourceFacts);
-    return score >= Math.max(foreign ? MIN_RERANKER_OTHER_PROJECT : MIN_RERANKER, bare ? MIN_RERANKER_SHORT_NOTE : 0);
+    const c = deps.cfg();
+    return score >= Math.max(foreign ? c.minRerankerOtherProject : c.minReranker, bare ? c.minRerankerShortNote : 0);
   }
 
   /** Text of the longest source fact of a short note, when it adds something. */
@@ -426,7 +442,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       bb.log.info(`auto-retain: skipped ${kv({ ...who, reason: thread.visibility === "hidden" ? "hidden" : "no-answer" })}`);
       return;
     }
-    if (followUp && answer.length < MIN_FOLLOW_UP_CHARS) {
+    if (followUp && answer.length < deps.cfg().minFollowUpChars) {
       bb.log.info(`auto-retain: skipped ${kv({ ...who, reason: "short-follow-up", answer_chars: answer.length })}`);
       return;
     }

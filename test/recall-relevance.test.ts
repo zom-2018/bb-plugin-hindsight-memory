@@ -231,3 +231,59 @@ describe("auto-recall: a one-line observation gets its context", () => {
   });
 });
 
+
+describe("auto-recall and auto-retain thresholds are settings", () => {
+  const text = "Помоги настроить резервное копирование базы Hindsight";
+
+  it("applies a new reranker floor at once, without a reload", async () => {
+    reply([{ id: "a", text: "Дампы лежат в /opt/hindsight/backups", reranker: 0.4 }]);
+    const harness = await load();
+    await harness.setSettings({ minReranker: 0.45 });
+
+    await send(harness, text);
+
+    expect(block(harness)).toBeNull();
+  });
+
+  it("uses the floor for another project from the settings", async () => {
+    reply([{ id: "a", text: "Чужая заметка 0.5", reranker: 0.5, project: "proj-other" }]);
+    const harness = await load({ minRerankerOtherProject: 0.45 });
+
+    await send(harness, text);
+
+    expect(block(harness)).toContain("Чужая заметка 0.5");
+  });
+
+  it("uses the floor for a bare one-line observation from the settings", async () => {
+    mock.reply((r) =>
+      r.path.endsWith("/memories/recall")
+        ? { body: { results: [{ id: "o1", text: "Port-forward'ы погашены.", type: "observation", scores: { final: 0.4, reranker: 0.4 } }], trace: {} } }
+        : { body: {} },
+    );
+    const harness = await load({ minRerankerShortNote: 0.35 });
+
+    await send(harness, text);
+
+    expect(block(harness)).toContain("Port-forward'ы погашены.");
+  });
+
+  it("uses the short-query length from the settings", async () => {
+    reply([]);
+    const harness = await load({ shortQueryChars: 10 });
+    await finishTurn(harness, "прошлый ответ", idleThread({ title: "Диагностика Wi-Fi" }));
+
+    await send(harness, "я выключил уже", idleThread({ title: "Диагностика Wi-Fi" }));
+
+    expect(recallBody().query).toBe("я выключил уже");
+  });
+
+  it("uses the minimum follow-up answer length from the settings", async () => {
+    mock.reply(() => ({ body: { success: true, bank_id: BANK, items_count: 1, async: true } }));
+    const harness = await load({ autoRecall: false, autoRetain: true, minFollowUpChars: 10 });
+    await harness.emitThreadEvent("thread.active", { thread: idleThread({ status: "active" }) });
+
+    await finishTurn(harness, "Замер идёт в фоне, около 8 минут.");
+
+    expect(mock.requests).toHaveLength(1);
+  });
+});

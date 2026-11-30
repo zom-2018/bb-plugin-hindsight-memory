@@ -72,7 +72,7 @@ describe("auto-recall: the block has a ceiling", () => {
     await queueRow(harness, "q1");
 
     const line = logs(harness).find((m) => m.startsWith("auto-recall: memory added"))!;
-    expect(line).toMatch(/results=\d+ repeats=0 omitted=\d+/);
+    expect(line).toMatch(/results=\d+ dropped=0 repeats=0 omitted=\d+/);
   });
 
   it("counts the source labels against the ceiling", async () => {

@@ -305,9 +305,11 @@ describe("auto-retain", () => {
     await runHook(harness, dispatchCtx({ thread: idleThread() }));
     await runHook(harness, dispatchCtx({ thread: idleThread(), initiator: "system" }));
 
-    await finishTurn(harness, "уведомление обработано");
+    const report = "Уведомление обработано: замер завершён. " + "Скорость приёма 190 Мбит/с, отдача 120 Мбит/с. ".repeat(6).trimEnd();
+    await finishTurn(harness, report);
 
-    expect(mock.requests).toHaveLength(0);
+    expect(mock.requests).toHaveLength(1);
+    expect(mock.requests[0].body.items[0].content).toBe(`Assistant: ${report}`);
   });
 
   it("pairs a message sent during a running turn with its own answer, not the earlier one", async () => {

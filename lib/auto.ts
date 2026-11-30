@@ -18,7 +18,7 @@ import { withClient, type HindsightConnection } from "./hindsight-client";
 import { KeyedLimiter } from "./limit";
 import { errorFields, kv } from "./log";
 import { MAX_BLOCK_CHARS, formatMemoryBlock, hasMemoryBlock, visibleText } from "./prompt";
-import { provenanceMetadata, sourceOf, type FactsStore } from "./provenance";
+import { projectsOf, provenanceMetadata, sourceOf, type FactsStore } from "./provenance";
 import { findSecretLike } from "./secret-guard";
 import { ShownNotes, noteKey } from "./shown";
 
@@ -31,6 +31,22 @@ const MAX_CONCURRENT_RECALLS = 6;
 const SLOT_WAIT_MS = 8000;
 const MIN_QUERY_CHARS = 8;
 const MAX_QUERY_CHARS = 500;
+// A message shorter than this ("Продолжай", "я выключил уже") says too little to search
+// by: the thread title and the end of the last answer go in front of it.
+const SHORT_QUERY_CHARS = 40;
+const CONTEXT_ANSWER_CHARS = 300;
+// Reranker floors, measured on the live bank: noise scored 0.01-0.25, useful
+// notes 0.3-1.0. A note from another project must be clearly on topic.
+const MIN_RERANKER = 0.3;
+const MIN_RERANKER_OTHER_PROJECT = 0.6;
+// A one-line observation ("Merge остановлен.") means little alone. It gets the text of
+// its longest source fact; without one it must score clearly higher.
+const SHORT_NOTE_CHARS = 60;
+const NOTE_CONTEXT_CHARS = 200;
+const MIN_RERANKER_SHORT_NOTE = 0.5;
+// The answer of a turn no user started is often a progress line ("Замер идёт
+// в фоне"). Measured on live threads: progress lines 59-218 chars, reports 465+.
+const MIN_FOLLOW_UP_CHARS = 240;
 const AUTO_RECALL_MAX_TOKENS = 1024;
 const AUTO_RECALL_MAX_RESULTS = 8;
 const SOURCE_FACTS_TOKENS = 2048;
@@ -95,6 +111,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
   const turns = new Map<string, Turn>(); // thread -> the turn now running
   const rowKind = new Map<string, DispatchKind>(); // queued row -> how its dispatch will reach the provider
   const groupOf = new Map<string, readonly string[]>(); // queued row -> ids of its grouped dispatch, in queue order
+  const titles = new Map<string, string>(); // thread -> title
+  const lastAnswers = new Map<string, string>(); // thread -> last assistant answer
 
   const recheck = () =>
     bb.experimental_hooks
@@ -158,6 +176,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
 
   bb.experimental_hooks.on("message.dispatch", (ctx) => {
     const cfg = deps.cfg();
+    if (ctx.thread.title) track(titles, ctx.thread.id, ctx.thread.title);
     // Where the thread runs and which model starts this turn. A steer joins a
     // running turn, so it does not change the model of the turn.
     deps.facts.update(ctx.thread.id, {
@@ -225,21 +244,53 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
 
   // The timeout of the request starts here, after the slot was taken, so a row
   // that waited for its turn still gets the full time for its own recall.
-  function recallOnce(bankId: string, query: string, showSources: boolean) {
+  // Source facts come back always: they name the project of each observation.
+  function recallOnce(bankId: string, query: string) {
     const conn = { ...deps.conn(), timeoutMs: AUTO_RECALL_TIMEOUT_MS };
     return withClient(conn, (client, signal) =>
       client.recall(bankId, query, {
         budget: "low",
         maxTokens: AUTO_RECALL_MAX_TOKENS,
-        ...(showSources ? { includeSourceFacts: true, maxSourceFactsTokens: SOURCE_FACTS_TOKENS } : {}),
+        includeSourceFacts: true,
+        maxSourceFactsTokens: SOURCE_FACTS_TOKENS,
         signal,
       }),
     );
   }
 
+  function queryFor(threadId: string, text: string): string {
+    if (text.length >= SHORT_QUERY_CHARS) return text.slice(0, MAX_QUERY_CHARS);
+    const answer = lastAnswers.get(threadId)?.slice(-CONTEXT_ANSWER_CHARS) ?? "";
+    const context = [titles.get(threadId), answer].filter(Boolean).join("\n");
+    if (!context) return text;
+    return `${context.slice(0, MAX_QUERY_CHARS - text.length - 1)}\n${text}`;
+  }
+
+  type Recalled = Awaited<ReturnType<typeof recallOnce>>;
+  function relevant(r: NonNullable<Recalled["results"]>[number], sourceFacts: Recalled["source_facts"], projectId?: string) {
+    const score = r.scores?.reranker;
+    if (score === null || score === undefined) return true;
+    const projects = projectsOf(r, sourceFacts);
+    const foreign = projectId !== undefined && projects.size > 0 && !projects.has(projectId);
+    const bare = r.text.length < SHORT_NOTE_CHARS && !noteContext(r, sourceFacts);
+    return score >= Math.max(foreign ? MIN_RERANKER_OTHER_PROJECT : MIN_RERANKER, bare ? MIN_RERANKER_SHORT_NOTE : 0);
+  }
+
+  /** Text of the longest source fact of a short note, when it adds something. */
+  function noteContext(r: NonNullable<Recalled["results"]>[number], sourceFacts: Recalled["source_facts"]): string {
+    if (r.text.length >= SHORT_NOTE_CHARS) return "";
+    let best = "";
+    for (const id of r.source_fact_ids ?? []) {
+      const t = (sourceFacts?.[id] as { text?: string } | undefined)?.text?.trim() ?? "";
+      if (t.length > best.length) best = t;
+    }
+    return best.length > r.text.length ? best.replace(/\s+/g, " ").slice(0, NOTE_CONTEXT_CHARS) : "";
+  }
+
   async function enrich(entry: QueuedRow) {
-    const query = visibleText(entry.content).slice(0, MAX_QUERY_CHARS);
-    if (query.length < MIN_QUERY_CHARS) return;
+    const text = visibleText(entry.content);
+    if (text.length < MIN_QUERY_CHARS) return;
+    const query = queryFor(entry.threadId, text);
     const { maxChars, group } = blockCeiling(entry.id);
     if (maxChars === null) {
       bb.log.info(`auto-recall: skipped ${kv({ thread: entry.threadId, row: entry.id, reason: "group-limit", group })}`);
@@ -263,22 +314,32 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
         return;
       }
       const recallStarted = Date.now();
-      data = await recallOnce(bankId, query, showSources);
+      data = await recallOnce(bankId, query);
       recallMs = Date.now() - recallStarted;
     } finally {
       release();
     }
-    const all = data.results ?? [];
+    const projectId = deps.facts.get(entry.threadId)?.projectId;
+    const found = data.results ?? [];
+    const all = found.filter((r) => relevant(r, data.source_facts, projectId));
+    const dropped = found.length - all.length;
     const unseen = all.filter((r) => !shown.has(entry.threadId, noteKey(r)));
     const repeats = all.length - unseen.length;
     const candidates = unseen.slice(0, AUTO_RECALL_MAX_RESULTS);
     if (candidates.length === 0) {
       const what = all.length === 0 ? "no memory found" : "no new memory";
-      bb.log.info(`auto-recall: ${what} ${kv({ ...who, query_chars: query.length, results: all.length, repeats, wait_ms: waitMs, recall_ms: recallMs })}`);
+      bb.log.info(`auto-recall: ${what} ${kv({ ...who, query_chars: query.length, results: all.length, dropped, repeats, wait_ms: waitMs, recall_ms: recallMs })}`);
       return;
     }
     const block = formatMemoryBlock(
-      candidates.map((r) => ({ ...r, source: showSources ? sourceOf(r, data.source_facts) : null })),
+      candidates.map((r) => {
+        const context = noteContext(r, data.source_facts);
+        return {
+          ...r,
+          text: context ? `${r.text} (контекст: ${context})` : r.text,
+          source: showSources ? sourceOf(r, data.source_facts) : null,
+        };
+      }),
       bankId,
       maxChars,
     );
@@ -293,7 +354,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       throw err;
     }
     bb.log.info(
-      `auto-recall: memory added ${kv({ ...who, ...(group > 1 ? { group } : {}), query_chars: query.length, results: block.shown, repeats, omitted: candidates.length - block.shown, block_chars: block.text.length, retries, wait_ms: waitMs, recall_ms: recallMs, total_ms: Date.now() - started })}`,
+      `auto-recall: memory added ${kv({ ...who, ...(group > 1 ? { group } : {}), query_chars: query.length, results: block.shown, dropped, repeats, omitted: candidates.length - block.shown, block_chars: block.text.length, retries, wait_ms: waitMs, recall_ms: recallMs, total_ms: Date.now() - started })}`,
     );
   }
 
@@ -340,24 +401,43 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     addText(turn.opening, text);
   });
 
+  // A turn no user message started (the agent woke on a background task, a
+  // workflow or an agent message) still ends with an answer worth keeping.
+  // Its start is noted here, so an idle with no start before it saves nothing.
+  bb.events.on("thread.active", ({ thread }) => {
+    if (!deps.cfg().autoRetain) return;
+    if (!turns.has(thread.id)) beginTurn(thread.id);
+  });
+
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
+    if (lastAssistantText?.trim()) track(lastAnswers, thread.id, lastAssistantText.trim());
+    if (thread.title) track(titles, thread.id, thread.title);
     if (!deps.cfg().autoRetain) return;
     const turn = turns.get(thread.id);
     turns.delete(thread.id);
     const answer = lastAssistantText?.trim();
     const who = { thread: thread.id };
-    if (!turn || turn.opening.length === 0) {
+    if (!turn) {
       bb.log.debug(`auto-retain: no pending turn ${kv(who)}`);
       return;
     }
+    const followUp = turn.opening.length === 0;
     if (thread.visibility === "hidden" || !answer) {
       bb.log.info(`auto-retain: skipped ${kv({ ...who, reason: thread.visibility === "hidden" ? "hidden" : "no-answer" })}`);
+      return;
+    }
+    if (followUp && answer.length < MIN_FOLLOW_UP_CHARS) {
+      bb.log.info(`auto-retain: skipped ${kv({ ...who, reason: "short-follow-up", answer_chars: answer.length })}`);
       return;
     }
     const userPart = turn.opening.join("\n\n").slice(0, MAX_USER_CHARS);
     const steers = turn.steers.slice(0, MAX_STEERS).map((s) => s.slice(0, MAX_STEER_CHARS));
     const answerPart = answer.slice(0, MAX_ASSISTANT_CHARS);
-    const content = [`User: ${userPart}`, ...steers.map((s) => `User (steer): ${s}`), `Assistant: ${answerPart}`].join("\n\n");
+    const content = [
+      ...(followUp ? [] : [`User: ${userPart}`]),
+      ...steers.map((s) => `User (steer): ${s}`),
+      `Assistant: ${answerPart}`,
+    ].join("\n\n");
     const leak = findSecretLike(content);
     if (leak) {
       bb.log.warn(`auto-retain: skipped ${kv({ ...who, reason: "secret", kind: leak })}`);
@@ -389,7 +469,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
         }),
       );
       bb.log.info(
-        `auto-retain: saved ${kv({ ...who, harness: thread.providerId, chars: content.length, user_chars: userPart.length, steers: steers.length, answer_chars: answerPart.length, ms: Date.now() - started })}`,
+        `auto-retain: saved ${kv({ ...who, harness: thread.providerId, ...(followUp ? { follow_up: true } : {}), chars: content.length, user_chars: userPart.length, steers: steers.length, answer_chars: answerPart.length, ms: Date.now() - started })}`,
       );
     } catch (err) {
       bb.log.warn(`auto-retain: failed ${kv({ ...who, ms: Date.now() - started, ...errorFields(err) })}`);

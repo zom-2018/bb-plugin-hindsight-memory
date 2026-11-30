@@ -200,11 +200,12 @@ export default async function plugin(bb: BbPluginApi) {
                 metadata: retainMetadata(ctx.threadId, ctx.projectId),
                 observationScopes: "shared",
                 strategy: "conversation",
-                async: false,
+                // Fact extraction takes 10-20 s on the server; the agent need not wait for it.
+                async: true,
                 signal,
               }),
             ),
-          (data) => `Сохранено в банк ${bank()}: items_count=${data.items_count ?? 0}.`,
+          () => `Принято в банк ${bank()}: факты извлекаются в фоне.`,
           (data) => ({ items_count: data.items_count ?? 0 }),
         );
       },

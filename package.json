@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-hindsight-memory",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Shared Hindsight memory for bb agents: recall, reflect and optional retain over the Hindsight HTTP API.",
   "license": "MIT",
   "author": {

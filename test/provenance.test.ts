@@ -420,13 +420,13 @@ describe("auto-recall with showSources", () => {
     expect(args.input[1].text.match(/<\/hindsight-memory>/g)).toHaveLength(1);
   });
 
-  it("adds no labels and requests no source facts when the setting is off", async () => {
+  it("adds no labels when the setting is off, though source facts still come for the project check", async () => {
     sourced();
     const harness = await load({ autoRecall: true });
 
     await harness.emitThreadEvent("message.queued", { entry: queuedUs() });
 
-    expect(mock.requests[0].body.include?.source_facts).toBeUndefined();
+    expect(mock.requests[0].body.include.source_facts).toEqual({ max_tokens: 2048 });
     const [args] = harness.sdk.callsTo("threads.queuedMessages.update")[0] as [any];
     expect(args.input[1].text).not.toContain("src:");
   });

@@ -33,6 +33,7 @@ const load = (settings: Record<string, string | number | boolean> = {}) =>
 const withText = (text: string) => ({ input: { blocks: [textBlock(text)], text } });
 const running = () => idleThread({ status: "active" });
 const STEER = "Ещё проверь права на каталог";
+const REPORT = "Отчёт: скачивание 180 Мбит/с, отдача 120 Мбит/с. " + "Причина всплесков задержки найдена в фоновых сканах. ".repeat(5).trimEnd();
 const savedContent = () => mock.requests[0].body.items[0].content as string;
 
 function startTurn(harness: FakePluginHarness, text = USER_TEXT) {
@@ -228,6 +229,82 @@ describe("auto-retain: messages from the queue", () => {
     const saves = mock.requests.filter((r) => r.path.endsWith("/memories"));
     expect(saves).toHaveLength(1);
     expect(saves[0].body.items[0].content).toBe(`User: ${USER_TEXT}\n\nAssistant: готово`);
+  });
+});
+
+describe("auto-retain: a turn no user message started", () => {
+  const becameActive = (harness: FakePluginHarness) => harness.emitThreadEvent("thread.active", { thread: running() });
+
+  it("saves the answer of a turn the agent started itself, after a background task", async () => {
+    retainOk();
+    const harness = await load();
+    await becameActive(harness);
+
+    await finishTurn(harness, REPORT);
+
+    expect(savedContent()).toBe(`Assistant: ${REPORT}`);
+    expect(mock.requests[0].body.items[0].document_id).toBe("thread-1");
+    expect(mock.requests[0].body.items[0].update_mode).toBe("append");
+  });
+
+  it("saves the answer to a message from an agent or the system, without that message", async () => {
+    retainOk();
+    const harness = await load();
+    await runHook(harness, dispatchCtx({ thread: idleThread(), initiator: "agent", ...withText("[BB workflow finished · wfr_1]") }));
+    await becameActive(harness);
+
+    await finishTurn(harness, REPORT);
+
+    expect(mock.requests).toHaveLength(1);
+    expect(savedContent()).toBe(`Assistant: ${REPORT}`);
+  });
+
+  it("saves the user turn and the turn that followed it as two items", async () => {
+    retainOk();
+    const harness = await load();
+    await startTurn(harness);
+    await becameActive(harness);
+    await finishTurn(harness, "Замер идёт в фоне");
+    await becameActive(harness);
+    await finishTurn(harness, REPORT);
+
+    expect(mock.requests.map((r) => r.body.items[0].content)).toEqual([
+      `User: ${USER_TEXT}\n\nAssistant: Замер идёт в фоне`,
+      `Assistant: ${REPORT}`,
+    ]);
+  });
+
+  it("does not save on an idle that no turn start came before", async () => {
+    retainOk();
+    const harness = await load();
+
+    await finishTurn(harness, "старый ответ");
+
+    expect(mock.requests).toHaveLength(0);
+  });
+
+  it("marks the follow-up in the log", async () => {
+    retainOk();
+    const harness = await load();
+    await becameActive(harness);
+
+    await finishTurn(harness, REPORT);
+
+    const line = harness.logEntries.map((e) => e.message).find((m) => m.startsWith("auto-retain: saved"))!;
+    expect(line).toMatch(/follow_up=true/);
+    expect(line).toMatch(/user_chars=0/);
+  });
+
+  it("skips a short answer of a turn no user started, such as a progress line", async () => {
+    retainOk();
+    const harness = await load();
+    await becameActive(harness);
+
+    await finishTurn(harness, "Замер идёт в фоне, около 8 минут.");
+
+    expect(mock.requests).toHaveLength(0);
+    const line = harness.logEntries.map((e) => e.message).find((m) => m.startsWith("auto-retain: skipped"))!;
+    expect(line).toMatch(/reason=short-follow-up/);
   });
 });
 

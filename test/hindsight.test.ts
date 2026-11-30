@@ -158,7 +158,7 @@ describe("hindsight_reflect", () => {
 
 describe("hindsight_retain", () => {
   it("POSTs one item with bb source tag, shared scope and thread/project ids before any configure call", async () => {
-    mock.reply(() => ({ body: { success: true, bank_id: BANK, items_count: 1, async: false } }));
+    mock.reply(() => ({ body: { success: true, bank_id: BANK, items_count: 1, async: true } }));
     const harness = await load({ apiUrl: mock.url, bankId: BANK, allowRetain: true });
 
     const result = await harness.behavior.callAgentTool("hindsight_retain", {
@@ -180,10 +180,10 @@ describe("hindsight_retain", () => {
           strategy: "conversation",
         },
       ],
-      async: false,
+      async: true,
     });
     expect(isErrorResult(result)).toBe(false);
-    expect(textOf(result)).toContain(BANK);
+    expect(textOf(result)).toBe(`Принято в банк ${BANK}: факты извлекаются в фоне.`);
   });
 
   it.each([

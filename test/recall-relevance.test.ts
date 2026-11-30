@@ -1,0 +1,233 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { FakePluginHarness } from "@get-bb/plugin-sdk/testing";
+import {
+  BANK,
+  createLoader,
+  dispatchCtx,
+  finishTurn,
+  idleThread,
+  queuedUs,
+  runHook,
+  startMockApi,
+  textBlock,
+  updateOk,
+  type MockApi,
+} from "./helpers";
+
+const loader = createLoader();
+let mock: MockApi;
+
+beforeEach(async () => {
+  mock = await startMockApi();
+});
+afterEach(async () => {
+  await loader.disposeAll();
+  await mock.close();
+});
+
+const load = (settings: Record<string, string | number | boolean> = {}) =>
+  loader.load({ apiUrl: mock.url, bankId: BANK, autoRecall: true, ...settings }, { threads: updateOk } as never);
+
+type Note = { id: string; text: string; reranker?: number; project?: string; sources?: string[] };
+
+function reply(notes: Note[], sourceProjects: Record<string, string> = {}) {
+  mock.reply((r) =>
+    r.path.endsWith("/memories/recall")
+      ? {
+          body: {
+            results: notes.map((n) => ({
+              id: n.id,
+              text: `${n.text}: подробности о настройке резервного копирования базы`,
+              type: n.sources ? "observation" : "world",
+              ...(n.reranker === undefined ? {} : { scores: { final: n.reranker, reranker: n.reranker } }),
+              ...(n.project ? { metadata: { project_id: n.project } } : {}),
+              ...(n.sources ? { source_fact_ids: n.sources } : {}),
+            })),
+            source_facts: Object.fromEntries(
+              Object.entries(sourceProjects).map(([id, project]) => [id, { id, text: "src", metadata: { project_id: project } }]),
+            ),
+            trace: {},
+          },
+        }
+      : { body: {} },
+  );
+}
+
+/** Runs one user message through the hook and the queue, as bb does. */
+async function send(harness: FakePluginHarness, text: string, thread = idleThread()) {
+  await runHook(harness, dispatchCtx({ thread, input: { blocks: [textBlock(text)], text } }));
+  await harness.emitThreadEvent("message.queued", {
+    entry: queuedUs("q-" + text.length + "-" + mock.requests.length, { content: [textBlock(text)] }),
+  });
+}
+
+const recallBody = () => mock.requests.filter((r) => r.path.endsWith("/memories/recall")).at(-1)!.body;
+const block = (harness: FakePluginHarness) => {
+  const calls = harness.sdk.callsTo("threads.queuedMessages.update") as Array<[any]>;
+  return calls.length === 0 ? null : (calls.at(-1)![0].input.at(-1).text as string);
+};
+
+describe("auto-recall: short messages get the thread's context", () => {
+  it("adds the thread title and the end of the last answer to a short message", async () => {
+    reply([]);
+    const harness = await load();
+    await finishTurn(harness, "Замер Wi-Fi идёт в фоне, приём NucBox 190 Мбит/с", idleThread({ title: "Диагностика Wi-Fi" }));
+
+    await send(harness, "я выключил уже", idleThread({ title: "Диагностика Wi-Fi" }));
+
+    expect(recallBody().query).toBe("Диагностика Wi-Fi\nЗамер Wi-Fi идёт в фоне, приём NucBox 190 Мбит/с\nя выключил уже");
+  });
+
+  it("keeps a long message as it is", async () => {
+    reply([]);
+    const harness = await load();
+    await finishTurn(harness, "прошлый ответ", idleThread({ title: "Диагностика Wi-Fi" }));
+    const text = "Удали ap0 сейчас, стенд не нужен, и проверь задержку под нагрузкой";
+
+    await send(harness, text, idleThread({ title: "Диагностика Wi-Fi" }));
+
+    expect(recallBody().query).toBe(text);
+  });
+
+  it("keeps the user text whole and cuts the context when the query would pass 500 characters", async () => {
+    reply([]);
+    const harness = await load();
+    await finishTurn(harness, "ы".repeat(2000), idleThread({ title: "т".repeat(300) }));
+
+    await send(harness, "Продолжай", idleThread({ title: "т".repeat(300) }));
+
+    const query = recallBody().query as string;
+    expect(query.length).toBe(500);
+    expect(query.endsWith("\nПродолжай")).toBe(true);
+  });
+
+  it("asks for source facts even when sources are not shown, to know each note's project", async () => {
+    reply([]);
+    const harness = await load();
+
+    await send(harness, "Помоги настроить резервное копирование базы Hindsight");
+
+    expect(recallBody()).toMatchObject({ include: { source_facts: {} } });
+  });
+});
+
+describe("auto-recall: relevance floor and project", () => {
+  const text = "Помоги настроить резервное копирование базы Hindsight";
+
+  it("drops notes the reranker scored below 0.3", async () => {
+    reply([
+      { id: "a", text: "Дампы лежат в /opt/hindsight/backups", reranker: 0.9 },
+      { id: "b", text: "Merge остановлен.", reranker: 0.12 },
+    ]);
+    const harness = await load();
+
+    await send(harness, text);
+
+    expect(block(harness)).toContain("Дампы лежат в /opt/hindsight/backups");
+    expect(block(harness)).not.toContain("Merge остановлен.");
+  });
+
+  it("keeps a note that has no reranker score", async () => {
+    reply([{ id: "a", text: "Заметка без оценки" }]);
+    const harness = await load();
+
+    await send(harness, text);
+
+    expect(block(harness)).toContain("Заметка без оценки");
+  });
+
+  it("asks a note from another project for a score of 0.6", async () => {
+    reply([
+      { id: "same", text: "Своя заметка 0.4", reranker: 0.4, project: "project-1" },
+      { id: "weak", text: "Чужая заметка 0.4", reranker: 0.4, project: "proj-other" },
+      { id: "strong", text: "Чужая заметка 0.7", reranker: 0.7, project: "proj-other" },
+      { id: "nobody", text: "Ничья заметка 0.4", reranker: 0.4 },
+    ]);
+    const harness = await load();
+
+    await send(harness, text);
+
+    const shown = block(harness)!;
+    expect(shown).toContain("Своя заметка 0.4");
+    expect(shown).toContain("Чужая заметка 0.7");
+    expect(shown).toContain("Ничья заметка 0.4");
+    expect(shown).not.toContain("Чужая заметка 0.4");
+  });
+
+  it("reads an observation's project from its source facts", async () => {
+    reply(
+      [
+        { id: "o-mixed", text: "Наблюдение и своё, и чужое", reranker: 0.4, sources: ["f1", "f2"] },
+        { id: "o-other", text: "Наблюдение только чужое", reranker: 0.4, sources: ["f3"] },
+      ],
+      { f1: "proj-other", f2: "project-1", f3: "proj-other" },
+    );
+    const harness = await load();
+
+    await send(harness, text);
+
+    expect(block(harness)).toContain("Наблюдение и своё, и чужое");
+    expect(block(harness)).not.toContain("Наблюдение только чужое");
+  });
+
+  it("adds no block and logs the drop when every note is below the floor", async () => {
+    reply([{ id: "b", text: "Merge остановлен.", reranker: 0.1 }]);
+    const harness = await load();
+
+    await send(harness, text);
+
+    expect(block(harness)).toBeNull();
+    const line = harness.logEntries.map((e) => e.message).find((m) => m.startsWith("auto-recall: no memory found"))!;
+    expect(line).toMatch(/dropped=1/);
+  });
+});
+
+describe("auto-recall: a one-line observation gets its context", () => {
+  const text = "Помоги настроить резервное копирование базы Hindsight";
+  function replyWith(results: unknown[], facts: Record<string, string>) {
+    mock.reply((r) =>
+      r.path.endsWith("/memories/recall")
+        ? { body: { results, source_facts: Object.fromEntries(Object.entries(facts).map(([id, t]) => [id, { id, text: t }])), trace: {} } }
+        : { body: {} },
+    );
+  }
+
+  it("adds the longest source fact to a short observation", async () => {
+    replyWith(
+      [{ id: "o1", text: "Merge остановлен.", type: "observation", source_fact_ids: ["f1", "f2"], scores: { final: 0.9, reranker: 0.9 } }],
+      { f1: "MR !24 ждёт ревью", f2: "MR !24 в readyline остаётся Draft, auto-merge выключен до ревью владельца" },
+    );
+    const harness = await load();
+
+    await send(harness, text);
+
+    expect(block(harness)).toContain("- [observation] Merge остановлен. (контекст: MR !24 в readyline остаётся Draft, auto-merge выключен до ревью владельца)");
+  });
+
+  it("leaves a long observation as it is", async () => {
+    const long = "Бэкап базы Hindsight делается ручным pg_dump в /opt/hindsight/backups раз в сутки";
+    replyWith([{ id: "o1", text: long, type: "observation", source_fact_ids: ["f1"], scores: { final: 0.9, reranker: 0.9 } }], { f1: "другой текст" });
+    const harness = await load();
+
+    await send(harness, text);
+
+    expect(block(harness)).toContain(`- [observation] ${long}\n`);
+  });
+
+  it("asks a short observation with no source text for a score of 0.5", async () => {
+    replyWith(
+      [
+        { id: "o1", text: "Port-forward'ы погашены.", type: "observation", scores: { final: 0.4, reranker: 0.4 } },
+        { id: "o2", text: "Бэкап делает pg_dump.", type: "observation", scores: { final: 0.55, reranker: 0.55 } },
+      ],
+      {},
+    );
+    const harness = await load();
+
+    await send(harness, text);
+
+    expect(block(harness)).not.toContain("Port-forward'ы погашены.");
+    expect(block(harness)).toContain("Бэкап делает pg_dump.");
+  });
+});
+

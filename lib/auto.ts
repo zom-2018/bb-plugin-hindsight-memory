@@ -282,10 +282,20 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
   }
 
   type Recalled = Awaited<ReturnType<typeof recallOnce>>;
-  function relevant(r: NonNullable<Recalled["results"]>[number], sourceFacts: Recalled["source_facts"], projectId?: string) {
+  // A short message ("не открывается") is searched mostly by the thread's own
+  // context, and the reranker then scores notes of other projects up to 0.99.
+  // Measured on 19 short messages: notes of the thread's project were on topic,
+  // all others were noise. So a short message keeps notes of its own project only.
+  function relevant(
+    r: NonNullable<Recalled["results"]>[number],
+    sourceFacts: Recalled["source_facts"],
+    projectId: string | undefined,
+    short: boolean,
+  ) {
+    const projects = projectsOf(r, sourceFacts);
+    if (short && projectId !== undefined && !projects.has(projectId)) return false;
     const score = r.scores?.reranker;
     if (score === null || score === undefined) return true;
-    const projects = projectsOf(r, sourceFacts);
     const foreign = projectId !== undefined && projects.size > 0 && !projects.has(projectId);
     const bare = r.text.length < SHORT_NOTE_CHARS && !noteContext(r, sourceFacts);
     const c = deps.cfg();
@@ -337,7 +347,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     }
     const projectId = deps.facts.get(entry.threadId)?.projectId;
     const found = data.results ?? [];
-    const all = found.filter((r) => relevant(r, data.source_facts, projectId));
+    const all = found.filter((r) => relevant(r, data.source_facts, projectId, text.length < deps.cfg().shortQueryChars));
     const dropped = found.length - all.length;
     const unseen = all.filter((r) => !shown.has(entry.threadId, noteKey(r)));
     const repeats = all.length - unseen.length;

@@ -287,3 +287,33 @@ describe("auto-recall and auto-retain thresholds are settings", () => {
     expect(mock.requests).toHaveLength(1);
   });
 });
+
+describe("auto-recall: a short message takes notes of its own project only", () => {
+  const notes: Note[] = [
+    { id: "same", text: "Своя заметка проекта", reranker: 0.9, project: "project-1" },
+    { id: "other", text: "Чужая заметка 0.99", reranker: 0.99, project: "proj-other" },
+    { id: "none", text: "Ничья заметка 0.99", reranker: 0.99 },
+  ];
+
+  it("drops notes of another project and with no project, however high they score", async () => {
+    reply(notes);
+    const harness = await load();
+
+    await send(harness, "не открывается");
+
+    const shown = block(harness)!;
+    expect(shown).toContain("Своя заметка проекта");
+    expect(shown).not.toContain("Чужая заметка 0.99");
+    expect(shown).not.toContain("Ничья заметка 0.99");
+  });
+
+  it("keeps them for a long message", async () => {
+    reply(notes);
+    const harness = await load();
+
+    await send(harness, "Помоги настроить резервное копирование базы Hindsight");
+
+    expect(block(harness)).toContain("Чужая заметка 0.99");
+    expect(block(harness)).toContain("Ничья заметка 0.99");
+  });
+});

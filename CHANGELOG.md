@@ -3,6 +3,7 @@
 ## 0.7.1
 
 - The secret guard also refuses a browser cookie export (JSON with `httpOnly`/`hostOnly`/`sameSite` and a `value`), a `Cookie:` header and a JWT. Before, a pasted cookie export went into auto-retain whole.
+- A short message (under `shortQueryChars`) takes only notes of its own bb project. Its query is mostly the thread's context, and the reranker scored notes of other projects up to 0.99 for it; on 19 live short messages those were all noise.
 
 ## 0.7.0
 

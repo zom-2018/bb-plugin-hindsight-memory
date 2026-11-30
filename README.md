@@ -87,7 +87,7 @@ and limited to letters, digits and `._:@/+-`.
 | `minReranker` | `0.3` | auto-recall: drop notes the reranker scored lower |
 | `minRerankerOtherProject` | `0.6` | auto-recall: floor for a note from another bb project |
 | `minRerankerShortNote` | `0.5` | auto-recall: floor for an observation under 60 characters with no source text |
-| `shortQueryChars` | `40` | auto-recall: a shorter message is searched with the thread title and the end of the last answer |
+| `shortQueryChars` | `40` | auto-recall: a shorter message is searched with the thread title and the end of the last answer, and takes notes of its own project only |
 | `minFollowUpChars` | `240` | auto-retain: shortest answer saved from a turn no user message started |
 
 ## Automatic recall and retain

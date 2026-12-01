@@ -17,7 +17,7 @@ import {
 } from "./helpers";
 
 // Auto-reflect. The first user message of a new thread starts one reflect and
-// waits for it, at most 20 s. An answer that comes later goes, once, into the
+// waits for it, at most 30 s. An answer that comes later goes, once, into the
 // next user message of the thread.
 
 const loader = createLoader();

@@ -57,9 +57,10 @@ const BREAKER_FAILURES = 2;
 const AUTO_REFLECT_TIMEOUT_MS = 290_000;
 const MAX_CONCURRENT_REFLECTS = 2;
 // The first message waits for its reflect this long, counted from the start of
-// the reflect, as the upstream integration does (15 s there). Measured on the
-// fast reflect server: 17 s for the whole reflect. Later it goes to the next message.
-const FIRST_MESSAGE_WAIT_MS = 20_000;
+// the reflect, as the upstream integration does (15 s there). On the fast reflect
+// server 3 of 5 live reflects took 18.7-19.7 s and 2 took 33 and 62 s, so 20 s
+// was too tight. Later it goes to the next message.
+const FIRST_MESSAGE_WAIT_MS = 30_000;
 const BREAKER_COOLDOWN_MS = 60_000;
 // The rows of one grouped dispatch reach the agent as one message. Their blocks
 // share this ceiling (a little above the single-message one: every block repeats

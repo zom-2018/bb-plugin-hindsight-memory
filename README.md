@@ -82,7 +82,7 @@ and limited to letters, digits and `._:@/+-`.
 | `enableReflect` | `false` | let agents call reflect (server-side LLM call) |
 | `timeoutMs` | `60000` | per-request timeout; `hindsight_reflect` always waits 290000 (an LLM call on the server; Node's fetch stops at 300 s) |
 | `autoRecall` | `false` | add recalled memory to each user message (see below) |
-| `autoReflect` | `false` | summarise memory for the first message of a new thread, waiting up to 30 s for it (see below) |
+| `autoReflect` | `false` | summarise memory for the first message of a new thread, waiting up to 60 s for it (see below) |
 | `autoReflectApiUrl` | empty | Hindsight API for auto-reflect only; empty: `apiUrl` |
 | `autoRetain` | `false` | save each finished turn to the bank (see below) |
 | `showSources` | `false` | label each recalled note with its source (see Provenance); applies to the tool and auto-recall |
@@ -159,10 +159,10 @@ are skipped. The text goes to the server's LLM for fact extraction.
 
 **autoReflect.** The first user message of a new thread (bb status `pending`,
 not hidden) starts one reflect over the bank, with budget `low`, and waits for
-it at most 30 s (the upstream `hindsight-coding-agents` integration waits 15 s).
+it at most 60 s (the upstream `hindsight-coding-agents` integration waits 15 s).
 An answer that comes in time is added to that message; while it waits the recall
 runs too, and both go into one agent-only block. A later answer is held for the
-thread's next user message and added to it once. A message sent after the 30 s
+thread's next user message and added to it once. A message sent after the 60 s
 but before the answer is not held and gets none.
 
 The query asks for past, attributed facts and decisions only, never for advice

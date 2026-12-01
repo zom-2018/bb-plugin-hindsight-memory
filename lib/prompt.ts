@@ -26,7 +26,7 @@ export function hasMemoryBlock(parts: readonly PromptPart[]): boolean {
 }
 
 // A memory is data. Break any tag lookalike so it cannot close our block early.
-function neutralise(text: string): string {
+export function neutralise(text: string): string {
   return text.replace(/<(\/?)hindsight-memory/gi, "<$1 hindsight-memory");
 }
 

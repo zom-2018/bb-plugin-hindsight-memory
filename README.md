@@ -21,7 +21,7 @@ bb plugin config hindsight-memory set apiUrl http://127.0.0.1:8888
 bb plugin config hindsight-memory set bankId my-bank
 ```
 
-Writing, reflect and both automatic modes are off until you switch them on.
+Writing, reflect and all automatic modes are off until you switch them on.
 Reload the plugin after changing `allowRetain` or `enableReflect`.
 
 ## Tools
@@ -80,8 +80,9 @@ and limited to letters, digits and `._:@/+-`.
 | `apiKey` | empty | optional bearer token, stored as a secret |
 | `allowRetain` | `false` | let agents write to the bank |
 | `enableReflect` | `false` | let agents call reflect (server-side LLM call) |
-| `timeoutMs` | `60000` | per-request timeout |
+| `timeoutMs` | `60000` | per-request timeout; `hindsight_reflect` always waits 290000 (an LLM call on the server; Node's fetch stops at 300 s) |
 | `autoRecall` | `false` | add recalled memory to each user message (see below) |
+| `autoReflect` | `false` | summarise memory for the first message of a new thread and add it to the next message (see below) |
 | `autoRetain` | `false` | save each finished turn to the bank (see below) |
 | `showSources` | `false` | label each recalled note with its source (see Provenance); applies to the tool and auto-recall |
 | `minReranker` | `0.3` | auto-recall: drop notes the reranker scored lower |
@@ -121,6 +122,16 @@ without memory (`reason=busy` in the log). The 8 s timeout of a recall starts
 when it is sent, so a row that waited still gets its full time. A message is held
 for 16 s at most. The limit is per thread and fixed in code (`MAX_CONCURRENT_RECALLS`).
 
+If the server does not answer, times out or answers 5xx on two recalls in a row,
+auto-recall stops holding messages for a minute (`auto-recall: server down` in
+the log): messages go on at once without memory, and rows already waiting for a
+slot skip their recall (`reason=server-down`). The next message after the pause
+tries again; a recall that works logs `auto-recall: server back`. A 4xx answer
+(a wrong bank, a bad key) does not count and resets the count: the server is up.
+A slow but healthy server can open it too: two recalls in a row over 8 s. Since
+0.6.2 none of 247 auto-recalls in the log took that long. Rows that arrive
+together right after the pause may all try the server, up to 6 per thread.
+
 If bb changes the queued message while the recall runs (several messages
 waiting at once, for example a queue or a group), the plugin updates the newest
 version it was told about. If bb still refuses the update, it reads the message
@@ -145,6 +156,23 @@ turn) is saved when it is dispatched, not before. Messages written by agents
 or the system, hidden threads, empty answers and text that looks like a secret
 are skipped. The text goes to the server's LLM for fact extraction.
 
+**autoReflect.** The first user message of a new thread (bb status `pending`,
+not hidden) starts one reflect over the bank, with budget `low`, and goes on at
+once. The query asks for past, attributed facts and decisions only, never for
+advice in the imperative, and for `NO_RELEVANT_MEMORY` when the bank holds
+nothing; such an answer is dropped. Its rules follow the upstream
+`hindsight-coding-agents` integration. Reflect is an LLM call on the server: on
+a live bank it took 62 to over 180 seconds (limit 290 s), so the answer cannot
+come with the first message. It is held for the thread's next user message,
+added once as an agent-only block (`source="auto-reflect"`, at most 4000
+characters), in the same block as the recall notes when `autoRecall` is on.
+At most two reflects run at once; a thread that finds both busy gets none
+(`auto-reflect: skipped reason=busy`). While the recall breaker is open no
+reflect starts, and a failed reflect does not count for it. A first message that
+looks like it holds a secret starts no reflect (`reason=secret`). A message sent
+before the answer is ready is not held and gets no answer. Each new thread costs one LLM call on the server, and the
+answer is in memory only: a plugin reload loses an answer not yet delivered.
+
 Recalled notes are marked as background, not instructions, but they are still
 text from the bank: a poisoned memory can steer an agent. Keep the bank clean.
 
@@ -158,6 +186,8 @@ settings changed: autoRecall=true apiKey=set
 auto-recall: hold thread=thr_…
 auto-recall: memory added thread=thr_… row=… query_chars=48 results=5 block_chars=612 recall_ms=174 total_ms=190
 auto-recall: no memory found | failed (status=500 | error=…)
+auto-recall: server down, messages go on without memory pause_ms=60000 | server back
+auto-reflect: started | ready answer_chars=1999 ms=72000 | nothing to add | added | skipped reason=busy | failed
 auto-retain: saved thread=thr_… harness=claude-code chars=214 ms=35
 auto-retain: skipped thread=thr_… reason=hidden | no-answer | secret
 tool hindsight_recall: ok thread=thr_… bank=… results=3 ms=120
@@ -183,9 +213,11 @@ settings line names a changed secret as `apiKey=set` or `unset`.
 - `lib/provenance.ts`: per-thread facts, retain metadata, source labels for recall.
 - `lib/shown.ts`: which recalled notes a thread already got.
 - `lib/limit.ts`: a counting semaphore per key (recalls per thread).
-- `lib/hindsight-client.ts`: HTTP client, timeout, error mapping.
+- `lib/hindsight-client.ts`: HTTP client, timeout, cancel, error mapping.
+- `lib/breaker.ts`: stops auto-recall while the server is down.
+- `lib/reflect.ts`: the auto-reflect query and its block.
 - `lib/secret-guard.ts`: secret-shape check used before retain.
-- `test/hindsight.test.ts`, `test/auto.test.ts`, `test/logs.test.ts`, `test/provenance.test.ts`, `test/recall-limits.test.ts`, `test/retain-turns.test.ts`, `test/recall-race.test.ts`, `test/recall-group.test.ts`, `test/limit.test.ts`, `test/recall-concurrency.test.ts`: tests against a local mock HTTP server and the SDK fake host. They never call a live API.
+- `test/hindsight.test.ts`, `test/auto.test.ts`, `test/logs.test.ts`, `test/provenance.test.ts`, `test/recall-limits.test.ts`, `test/retain-turns.test.ts`, `test/recall-race.test.ts`, `test/recall-group.test.ts`, `test/limit.test.ts`, `test/recall-concurrency.test.ts`, `test/breaker.test.ts`, `test/auto-reflect.test.ts`: tests against a local mock HTTP server and the SDK fake host. They never call a live API.
 
 ## Development
 

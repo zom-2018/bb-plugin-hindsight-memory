@@ -114,7 +114,8 @@ describe("auto-recall: at most 6 recalls at once per thread", () => {
   });
 
   it("frees the slot when the recall fails, so the rows behind it still run", async () => {
-    mock.reply(() => ({ status: 500, text: "boom", delayMs: 20 }));
+    // A 4xx: a 5xx would open the breaker (test/breaker.test.ts) and skip the rest.
+    mock.reply(() => ({ status: 404, body: { detail: "Bank not found" }, delayMs: 20 }));
     const harness = await viaPlugin();
 
     await queueAll(harness, Array.from({ length: 10 }, (_, i) => row(i + 1)));
@@ -123,6 +124,17 @@ describe("auto-recall: at most 6 recalls at once per thread", () => {
     expect(logs(harness).filter((m) => m.startsWith("auto-recall: failed"))).toHaveLength(10);
     expect(harness.recheckCount).toBe(10);
     expect(mock.peakInFlight()).toBeLessThanOrEqual(6);
+  });
+
+  it("frees the slot when the recall gets a 5xx", async () => {
+    mock.reply(() => ({ status: 500, text: "boom", delayMs: 20 }));
+    const { harness } = await viaAuto({ perThread: 1, slotWaitMs: 5000 });
+
+    await queueAll(harness, [row(1), row(2)]);
+
+    expect(mock.requests.length).toBeGreaterThanOrEqual(2); // the client retries a 503, not a 500
+    expect(logs(harness).filter((m) => m.startsWith("auto-recall: failed"))).toHaveLength(2);
+    expect(harness.recheckCount).toBe(2);
   });
 
   it("frees the slot when the row update fails", async () => {

@@ -49,7 +49,7 @@ describe("hindsight_recall", () => {
     expect(mock.requests).toHaveLength(1);
     expect(mock.requests[0].method).toBe("POST");
     expect(mock.requests[0].path).toBe(`/v1/default/banks/${BANK}/memories/recall`);
-    expect(mock.requests[0].body).toEqual({ query: "список покупок", budget: "mid", max_tokens: 4096, include: {} });
+    expect(mock.requests[0].body).toEqual({ query: "список покупок", budget: "mid", max_tokens: 4096, include: { entities: null } });
     expect(isErrorResult(result)).toBe(false);
     expect(textOf(result)).toContain("[world] Список покупок: молоко");
   });
@@ -65,6 +65,15 @@ describe("hindsight_recall", () => {
     });
 
     expect(mock.requests[0].body).toMatchObject({ types: ["observation"], tags: ["repo:x"] });
+  });
+
+  it("asks the server not to send entities: nothing reads them", async () => {
+    mock.reply(() => ({ body: { results: [], trace: {} } }));
+    const harness = await load({ apiUrl: mock.url, bankId: BANK });
+
+    await harness.behavior.callAgentTool("hindsight_recall", { query: "q" });
+
+    expect(mock.requests[0].body.include.entities).toBeNull();
   });
 
   it("sends no Authorization header when apiKey is empty", async () => {
@@ -153,6 +162,30 @@ describe("hindsight_reflect", () => {
     expect(mock.requests[0].path).toBe(`/v1/default/banks/${BANK}/reflect`);
     expect(mock.requests[0].body).toEqual({ query: "что я решил", budget: "low" });
     expect(textOf(result)).toBe("Ответ из памяти");
+  });
+
+  it("stops waiting when the tool call is cancelled", async () => {
+    mock.reply(() => ({ body: { text: "Поздний ответ" }, delayMs: 2000 }));
+    const harness = await load({ apiUrl: mock.url, bankId: BANK, enableReflect: true });
+    const cancel = new AbortController();
+    setTimeout(() => cancel.abort(), 50);
+    const started = Date.now();
+
+    const result = await harness.behavior.callAgentTool("hindsight_reflect", { query: "что я решил" }, { signal: cancel.signal });
+
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(isErrorResult(result)).toBe(true);
+    expect(textOf(result)).toContain("отменён");
+  });
+
+  it("waits longer than timeoutMs: reflect is an LLM call and takes minutes", async () => {
+    mock.reply(() => ({ body: { text: "Поздний ответ" }, delayMs: 300 }));
+    const harness = await load({ apiUrl: mock.url, bankId: BANK, enableReflect: true, timeoutMs: 100 });
+
+    const result = await harness.behavior.callAgentTool("hindsight_reflect", { query: "что я решил" });
+
+    expect(isErrorResult(result)).toBe(false);
+    expect(textOf(result)).toBe("Поздний ответ");
   });
 });
 

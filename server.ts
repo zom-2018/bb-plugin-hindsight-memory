@@ -18,6 +18,11 @@ import { findSecretLike } from "./lib/secret-guard";
 
 const MAX_RESULTS = 20;
 const SOURCE_FACTS_TOKENS = 2048;
+// Reflect runs an LLM over the bank: on a live server three answers took
+// 62 s, over 180 s and over 180 s, so a 60 s timeout cut them all off. Node's fetch gives up waiting for
+// response headers at 300 s itself, so the limit stays just below that and
+// the agent gets our own timeout message.
+const REFLECT_TIMEOUT_MS = 290_000;
 
 const budgetSchema = z.enum(["low", "mid", "high"]);
 const memoryTypeSchema = z.enum(["world", "experience", "observation"]);
@@ -41,6 +46,11 @@ export default async function plugin(bb: BbPluginApi) {
     autoRecall: {
       type: "boolean",
       label: "Auto-recall: add recalled memory to each user message (holds the message for a moment)",
+      default: false,
+    },
+    autoReflect: {
+      type: "boolean",
+      label: "Auto-reflect: summarise memory for the first message of a new thread and add it to the next message (an LLM call on the server)",
       default: false,
     },
     autoRetain: {
@@ -81,7 +91,7 @@ export default async function plugin(bb: BbPluginApi) {
   });
   const cfg = await settings.get();
   bb.log.info(
-    `loaded: ${kv({ bank: cfg.bankId, api: originOf(cfg.apiUrl), autoRecall: cfg.autoRecall, autoRetain: cfg.autoRetain, allowRetain: cfg.allowRetain, enableReflect: cfg.enableReflect })}`,
+    `loaded: ${kv({ bank: cfg.bankId, api: originOf(cfg.apiUrl), autoRecall: cfg.autoRecall, autoReflect: cfg.autoReflect, autoRetain: cfg.autoRetain, allowRetain: cfg.allowRetain, enableReflect: cfg.enableReflect })}`,
   );
   let live = cfg; // current values; the tool set above stays as loaded
   const conn = (): HindsightConnection => ({
@@ -154,9 +164,11 @@ export default async function plugin(bb: BbPluginApi) {
               maxTokens: args.maxTokens,
               types: args.types,
               tags: args.tags,
+              includeEntities: false,
               ...(live.showSources ? { includeSourceFacts: true, maxSourceFactsTokens: SOURCE_FACTS_TOKENS } : {}),
               signal,
             }),
+            ctx.signal,
           ),
         (data) => {
           const results = (data.results ?? []).slice(0, MAX_RESULTS);
@@ -187,8 +199,9 @@ export default async function plugin(bb: BbPluginApi) {
           "hindsight_reflect",
           ctx.threadId,
           () =>
-            withClient(conn(), (client, signal) =>
+            withClient({ ...conn(), timeoutMs: REFLECT_TIMEOUT_MS }, (client, signal) =>
               client.reflect(bank(), args.query, { budget: args.budget, tags: args.tags, signal }),
+              ctx.signal,
             ),
           (data) => data.text?.trim() || "Пустой ответ.",
           (data) => ({ answer_chars: data.text?.trim().length ?? 0 }),
@@ -229,6 +242,7 @@ export default async function plugin(bb: BbPluginApi) {
                 async: true,
                 signal,
               }),
+              ctx.signal,
             ),
           () => `Принято в банк ${bank()}: факты извлекаются в фоне.`,
           (data) => ({ items_count: data.items_count ?? 0 }),

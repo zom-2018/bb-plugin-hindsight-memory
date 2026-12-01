@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- New setting `autoReflect` (off by default). The first user message of a new thread starts one reflect over the bank in the background; the answer goes, once, into the thread's next user message as an agent-only block. The query asks for past, attributed facts only, never orders, following the upstream `hindsight-coding-agents` rules; an answer of `NO_RELEVANT_MEMORY` is dropped, and a first message that looks like it holds a secret starts no reflect. At most two reflects run at once.
+- Auto-recall stops holding messages for a minute after two recalls in a row got no answer, timed out or got a 5xx. Messages then go on at once without memory, instead of waiting the 8 s timeout each. The next message after the pause tries again. A 4xx does not count and resets the count.
+- `hindsight_reflect` waits up to 290 s, whatever `timeoutMs` says (Node's fetch stops waiting at 300 s). On a live server reflect answers took 62 s to over 180 s, so the 60 s request timeout cut them off.
+- The tools stop their request when bb cancels the tool call (a stopped thread), instead of waiting for the timeout.
+- Recall (auto-recall and the tool) asks the server not to send entities: nothing reads them. The answer is about 23% smaller; results and their order are the same.
+
 ## 0.7.1
 
 - The secret guard also refuses a browser cookie export (JSON with `httpOnly`/`hostOnly`/`sameSite` and a `value`), a `Cookie:` header and a JWT. Before, a pasted cookie export went into auto-retain whole.

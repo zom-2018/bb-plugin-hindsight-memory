@@ -37,6 +37,8 @@ function describeSdkError(err: SdkError, apiKey: string): string {
 export async function withClient<T>(
   conn: HindsightConnection,
   call: (client: HindsightClient, signal: AbortSignal) => Promise<T>,
+  /** Aborts the call early, such as a tool call the user cancelled. */
+  cancel?: AbortSignal,
 ): Promise<T> {
   if (!conn.apiUrl) {
     throw new HindsightError("apiUrl не задан: укажите адрес Hindsight API в настройках плагина.");
@@ -46,11 +48,13 @@ export async function withClient<T>(
     apiKey: conn.apiKey || undefined,
     userAgent: USER_AGENT,
   });
-  const signal = AbortSignal.timeout(conn.timeoutMs);
+  const timeout = AbortSignal.timeout(conn.timeoutMs);
+  const signal = cancel ? AbortSignal.any([timeout, cancel]) : timeout;
   try {
     return await call(client, signal);
   } catch (err) {
-    if (signal.aborted) throw new HindsightError(`timeout after ${conn.timeoutMs} ms`);
+    if (timeout.aborted) throw new HindsightError(`timeout after ${conn.timeoutMs} ms`);
+    if (cancel?.aborted) throw new HindsightError("запрос отменён");
     if (err instanceof SdkError && err.statusCode !== undefined) {
       throw new HindsightError(
         `Hindsight API ответил ${err.statusCode}: ${describeSdkError(err, conn.apiKey)}`,

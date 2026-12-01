@@ -53,6 +53,11 @@ export default async function plugin(bb: BbPluginApi) {
       label: "Auto-reflect: summarise memory for the first message of a new thread and add it to the next message (an LLM call on the server)",
       default: false,
     },
+    autoReflectApiUrl: {
+      type: "string",
+      label: "Auto-reflect: Hindsight API URL for auto-reflect only, such as a server with a faster reflect model (empty: apiUrl)",
+      default: "",
+    },
     autoRetain: {
       type: "boolean",
       label: "Auto-retain: save each finished turn to the bank (text goes to the server's LLM)",

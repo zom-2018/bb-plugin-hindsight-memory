@@ -56,6 +56,10 @@ const BREAKER_FAILURES = 2;
 // running at the same time (median 1.19 s against 1.20 s), but two at most run at once.
 const AUTO_REFLECT_TIMEOUT_MS = 290_000;
 const MAX_CONCURRENT_REFLECTS = 2;
+// The first message waits for its reflect this long, counted from the start of
+// the reflect, as the upstream integration does (15 s there). Measured on the
+// fast reflect server: 17 s for the whole reflect. Later it goes to the next message.
+const FIRST_MESSAGE_WAIT_MS = 20_000;
 const BREAKER_COOLDOWN_MS = 60_000;
 // The rows of one grouped dispatch reach the agent as one message. Their blocks
 // share this ceiling (a little above the single-message one: every block repeats
@@ -92,12 +96,20 @@ export const DEFAULT_THRESHOLDS: Thresholds = {
 
 export interface AutoDeps {
   /** Live settings: read on every call, so a toggle works without a reload. */
-  cfg(): { autoRecall: boolean; autoRetain: boolean; autoReflect?: boolean; showSources: boolean; bankId: string } & Thresholds;
+  cfg(): {
+    autoRecall: boolean;
+    autoRetain: boolean;
+    autoReflect?: boolean;
+    /** Another Hindsight API for auto-reflect only, such as one with a faster reflect model. Empty: apiUrl. */
+    autoReflectApiUrl?: string;
+    showSources: boolean;
+    bankId: string;
+  } & Thresholds;
   conn(): HindsightConnection;
   /** What bb told us about each thread: shared with the tools. */
   facts: FactsStore;
   /** Limits on recalls per thread. Tests make them small; the plugin uses the defaults. */
-  limits?: { perThread?: number; slotWaitMs?: number; breakerCooldownMs?: number };
+  limits?: { perThread?: number; slotWaitMs?: number; breakerCooldownMs?: number; firstMessageWaitMs?: number };
 }
 
 /** The turn that is running: what the user said and where it runs, frozen when it starts. */
@@ -139,6 +151,9 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
   const breaker = new Breaker(BREAKER_FAILURES, breakerCooldownMs);
   const reflected = new Map<string, true>(); // threads whose first message started a reflect
   const reflectBlocks = new Map<string, string>(); // thread -> auto-reflect block for its next message
+  // thread -> the reflect still running and when its first message stops waiting for it
+  const pendingReflects = new Map<string, { done: Promise<void>; deadline: number }>();
+  const firstMessageWaitMs = deps.limits?.firstMessageWaitMs ?? FIRST_MESSAGE_WAIT_MS;
   let reflectsRunning = 0;
   const turns = new Map<string, Turn>(); // thread -> the turn now running
   const rowKind = new Map<string, DispatchKind>(); // queued row -> how its dispatch will reach the provider
@@ -207,8 +222,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     } as const;
   }
 
-  // The first user message of a new thread starts one reflect and goes on: the
-  // answer takes minutes, so it waits for the thread's next user message.
+  // The first user message of a new thread starts one reflect. The message waits
+  // for it up to FIRST_MESSAGE_WAIT_MS; a later answer waits for the next message.
   function startReflect(ctx: DispatchContext) {
     const thread = ctx.thread;
     if (ctx.initiator !== "user" || ctx.attempt !== "start-turn") return;
@@ -231,7 +246,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     const started = Date.now();
     const { bankId } = deps.cfg();
     bb.log.info(`auto-reflect: started ${kv({ ...who, goal_chars: goal.length })}`);
-    void withClient({ ...deps.conn(), timeoutMs: AUTO_REFLECT_TIMEOUT_MS }, (client, signal) =>
+    const apiUrl = deps.cfg().autoReflectApiUrl?.trim() || deps.conn().apiUrl;
+    const done = withClient({ ...deps.conn(), apiUrl, timeoutMs: AUTO_REFLECT_TIMEOUT_MS }, (client, signal) =>
       client.reflect(bankId, buildReflectQuery(goal), { budget: "low", signal }),
     )
       .then((data) => {
@@ -246,12 +262,23 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
         bb.log.info(`auto-reflect: ready ${kv(fields)}`);
       })
       .catch((err) => bb.log.warn(`auto-reflect: failed ${kv({ ...who, ms: Date.now() - started, ...errorFields(err) })}`))
-      .finally(() => reflectsRunning--);
+      .finally(() => {
+        reflectsRunning--;
+        pendingReflects.delete(thread.id);
+      });
+    pendingReflects.set(thread.id, { done, deadline: started + firstMessageWaitMs });
   }
 
-  /** Holds the next user message of a thread whose auto-reflect answer is waiting. */
+  /** The first message still waits for this thread's reflect. */
+  function waitingReflect(threadId: string) {
+    const pending = pendingReflects.get(threadId);
+    return pending && Date.now() < pending.deadline ? pending : null;
+  }
+
+  /** Holds a user message while its thread's reflect runs (first message) or its answer waits (a later one). */
   function holdForReflect(ctx: DispatchContext) {
-    if (!deps.cfg().autoReflect || !reflectBlocks.has(ctx.thread.id)) return null;
+    const pending = waitingReflect(ctx.thread.id);
+    if (!deps.cfg().autoReflect || (!pending && !reflectBlocks.has(ctx.thread.id))) return null;
     if (ctx.initiator !== "user" || ctx.attempt !== "start-turn") return null;
     const rows = ctx.queuedMessages;
     if (rows.length > 0 && rows.every((r) => settled.has(r.id) || hasMemoryBlock(r.content))) return null;
@@ -259,7 +286,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     return {
       action: "wait",
       reason: "Загружаю память Hindsight…",
-      recheckAt: Date.now() + slotWaitMs + AUTO_RECALL_TIMEOUT_MS,
+      // Safety net: the reflect wait, then the recall.
+      recheckAt: Math.max(Date.now(), pending?.deadline ?? 0) + slotWaitMs + AUTO_RECALL_TIMEOUT_MS,
     } as const;
   }
 
@@ -277,7 +305,9 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
         : {}),
     });
     if (cfg.autoReflect) startReflect(ctx);
-    const hold = (cfg.autoRecall ? holdForRecall(ctx) : null) ?? holdForReflect(ctx);
+    // Both run: the recall hold notes the rows of a group. The reflect hold wins, its safety net waits longer.
+    const recallHold = cfg.autoRecall ? holdForRecall(ctx) : null;
+    const hold = holdForReflect(ctx) ?? recallHold;
     if (hold) return hold;
     if (cfg.autoRetain) observeDispatch(ctx);
     return PROCEED;
@@ -476,17 +506,34 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
 
   /** Adds the recall notes and a waiting auto-reflect answer to the row, as one agent-only block. */
   async function enrich(entry: QueuedRow) {
+    const started = Date.now();
+    // The recall runs while the first message waits for its reflect.
+    const recalling = deps.cfg().autoRecall
+      ? recallBlock(entry).then(
+          (block) => ({ block }),
+          (err: unknown) => ({ block: null, err }),
+        )
+      : null;
+    const pending = waitingReflect(entry.threadId);
+    if (pending) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<void>((r) => {
+        timer = setTimeout(r, Math.max(0, pending.deadline - Date.now()));
+      });
+      await Promise.race([pending.done, timeout]);
+      clearTimeout(timer);
+    }
     const reflect = reflectBlocks.get(entry.threadId) ?? null;
     reflectBlocks.delete(entry.threadId);
-    let recall: Awaited<ReturnType<typeof recallBlock>> = null;
-    if (deps.cfg().autoRecall) {
-      try {
-        recall = await recallBlock(entry);
-      } catch (err) {
-        if (!reflect) throw err;
-        bb.log.warn(`auto-recall: failed ${kv({ thread: entry.threadId, row: entry.id, ...errorFields(err) })}`);
-      }
+    if (pending && !reflect && pendingReflects.has(entry.threadId)) {
+      bb.log.info(`auto-reflect: not ready for the first message ${kv({ thread: entry.threadId, row: entry.id, wait_ms: Date.now() - started })}`);
     }
+    const recalled = recalling ? await recalling : null;
+    if (recalled && "err" in recalled) {
+      if (!reflect) throw recalled.err;
+      bb.log.warn(`auto-recall: failed ${kv({ thread: entry.threadId, row: entry.id, ...errorFields(recalled.err) })}`);
+    }
+    const recall = recalled?.block ?? null;
     const text = [recall?.text, reflect].filter(Boolean).join("\n\n");
     if (!text) return;
     let retries: number;
@@ -499,12 +546,12 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     }
     recall?.logAdded(retries);
     if (reflect) {
-      bb.log.info(`auto-reflect: added ${kv({ thread: entry.threadId, row: entry.id, block_chars: reflect.length, retries })}`);
+      bb.log.info(`auto-reflect: added ${kv({ thread: entry.threadId, row: entry.id, ...(pending ? { first: true } : {}), block_chars: reflect.length, retries, wait_ms: Date.now() - started })}`);
     }
   }
 
   bb.events.on("message.queued", async ({ entry }) => {
-    if (!deps.cfg().autoRecall && !reflectBlocks.has(entry.threadId)) return;
+    if (!deps.cfg().autoRecall && !reflectBlocks.has(entry.threadId) && !waitingReflect(entry.threadId)) return;
     if (entry.waitingOn?.kind !== "plugin" || entry.waitingOn.pluginId !== bb.pluginId) return;
     if (settled.has(entry.id)) return;
     if (inflight.has(entry.id)) {

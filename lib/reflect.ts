@@ -24,6 +24,7 @@ export function buildReflectQuery(goal: string): string {
     '- Never phrase anything as an instruction, task or recommendation to act now ("you should", "remove", "update"). You report the record, you do not assign work.',
     "- When a decided rule is a mapping, a set or a table of literal values, give it completely and verbatim, including exceptions.",
     "- Report decisions and their reasons, not how the code works now: the agent can read the code, and the code may be the bug.",
+    "- Be brief: at most 200 words, the most relevant facts first. The answer goes into the agent's message and every word costs time.",
     "- Do not join unrelated episodes into one story. If two facts are not linked in the record, report them separately or leave the weaker one out.",
     `- If the bank holds nothing that bears on the goal, answer exactly ${NO_MEMORY} and nothing else.`,
   ].join("\n");

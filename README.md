@@ -82,7 +82,8 @@ and limited to letters, digits and `._:@/+-`.
 | `enableReflect` | `false` | let agents call reflect (server-side LLM call) |
 | `timeoutMs` | `60000` | per-request timeout; `hindsight_reflect` always waits 290000 (an LLM call on the server; Node's fetch stops at 300 s) |
 | `autoRecall` | `false` | add recalled memory to each user message (see below) |
-| `autoReflect` | `false` | summarise memory for the first message of a new thread and add it to the next message (see below) |
+| `autoReflect` | `false` | summarise memory for the first message of a new thread, waiting up to 20 s for it (see below) |
+| `autoReflectApiUrl` | empty | Hindsight API for auto-reflect only; empty: `apiUrl` |
 | `autoRetain` | `false` | save each finished turn to the bank (see below) |
 | `showSources` | `false` | label each recalled note with its source (see Provenance); applies to the tool and auto-recall |
 | `minReranker` | `0.3` | auto-recall: drop notes the reranker scored lower |
@@ -157,21 +158,29 @@ or the system, hidden threads, empty answers and text that looks like a secret
 are skipped. The text goes to the server's LLM for fact extraction.
 
 **autoReflect.** The first user message of a new thread (bb status `pending`,
-not hidden) starts one reflect over the bank, with budget `low`, and goes on at
-once. The query asks for past, attributed facts and decisions only, never for
-advice in the imperative, and for `NO_RELEVANT_MEMORY` when the bank holds
-nothing; such an answer is dropped. Its rules follow the upstream
-`hindsight-coding-agents` integration. Reflect is an LLM call on the server: on
-a live bank it took 62 to over 180 seconds (limit 290 s), so the answer cannot
-come with the first message. It is held for the thread's next user message,
-added once as an agent-only block (`source="auto-reflect"`, at most 4000
-characters), in the same block as the recall notes when `autoRecall` is on.
+not hidden) starts one reflect over the bank, with budget `low`, and waits for
+it at most 20 s (the upstream `hindsight-coding-agents` integration waits 15 s).
+An answer that comes in time is added to that message; while it waits the recall
+runs too, and both go into one agent-only block. A later answer is held for the
+thread's next user message and added to it once. A message sent after the 20 s
+but before the answer is not held and gets none.
+
+The query asks for past, attributed facts and decisions only, never for advice
+in the imperative, at most 200 words, and for `NO_RELEVANT_MEMORY` when the bank
+holds nothing; such an answer is dropped. Its rules follow the upstream
+integration. The block is `source="auto-reflect"`, at most 4000 characters.
+
+Reflect is an LLM call on the server. `autoReflectApiUrl` sends it to another
+Hindsight API, such as a second process on the same database with a faster
+reflect model; empty means `apiUrl`. Measured on this host: the whole reflect
+took 60-180 s and more with `deepseek-v4.1-flash`, 17 s with `claude-haiku-5-5`.
+
 At most two reflects run at once; a thread that finds both busy gets none
 (`auto-reflect: skipped reason=busy`). While the recall breaker is open no
 reflect starts, and a failed reflect does not count for it. A first message that
-looks like it holds a secret starts no reflect (`reason=secret`). A message sent
-before the answer is ready is not held and gets no answer. Each new thread costs one LLM call on the server, and the
-answer is in memory only: a plugin reload loses an answer not yet delivered.
+looks like it holds a secret starts no reflect (`reason=secret`). Each new
+thread costs one LLM call on the server, and the answer is in memory only: a
+plugin reload loses an answer not yet delivered.
 
 Recalled notes are marked as background, not instructions, but they are still
 text from the bank: a poisoned memory can steer an agent. Keep the bank clean.
@@ -187,7 +196,7 @@ auto-recall: hold thread=thr_…
 auto-recall: memory added thread=thr_… row=… query_chars=48 results=5 block_chars=612 recall_ms=174 total_ms=190
 auto-recall: no memory found | failed (status=500 | error=…)
 auto-recall: server down, messages go on without memory pause_ms=60000 | server back
-auto-reflect: started | ready answer_chars=1999 ms=72000 | nothing to add | added | skipped reason=busy | failed
+auto-reflect: started | ready answer_chars=1999 ms=17000 | nothing to add | added first=true wait_ms=… | not ready for the first message | skipped reason=busy | failed
 auto-retain: saved thread=thr_… harness=claude-code chars=214 ms=35
 auto-retain: skipped thread=thr_… reason=hidden | no-answer | secret
 tool hindsight_recall: ok thread=thr_… bank=… results=3 ms=120

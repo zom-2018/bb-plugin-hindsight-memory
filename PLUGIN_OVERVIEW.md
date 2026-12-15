@@ -3,7 +3,7 @@
 - Agent tools `hindsight_recall`, `hindsight_reflect` and `hindsight_retain` over one shared memory bank.
 - Every bb harness and machine that points at the same Hindsight API and bank reads and writes the same memory.
 - Optional auto-recall: matching notes are added to each message you send, as background for the agent.
-- Optional auto-reflect: the server summarises what memory holds on the first message of a new thread, and the summary is added to your next message.
+- Optional auto-reflect: the first message waits up to 90 seconds for a project summary. BB shows a warning if it starts without memory.
 - Optional auto-retain: each finished turn (your message and the agent's final answer) is saved to the bank.
 - Optional source labels: each recalled note shows the harness, machine, project and thread it came from.
 

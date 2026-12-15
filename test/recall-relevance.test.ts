@@ -28,7 +28,7 @@ afterEach(async () => {
 const load = (settings: Record<string, string | number | boolean> = {}) =>
   loader.load({ apiUrl: mock.url, bankId: BANK, autoRecall: true, ...settings }, { threads: updateOk } as never);
 
-type Note = { id: string; text: string; reranker?: number; project?: string; sources?: string[] };
+type Note = { id: string; text: string; reranker?: number; project?: string | null; sources?: string[] };
 
 function reply(notes: Note[], sourceProjects: Record<string, string> = {}) {
   mock.reply((r) =>
@@ -40,7 +40,7 @@ function reply(notes: Note[], sourceProjects: Record<string, string> = {}) {
               text: `${n.text}: подробности о настройке резервного копирования базы`,
               type: n.sources ? "observation" : "world",
               ...(n.reranker === undefined ? {} : { scores: { final: n.reranker, reranker: n.reranker } }),
-              ...(n.project ? { metadata: { project_id: n.project } } : {}),
+              ...(n.sources || n.project === null ? {} : { metadata: { project_id: n.project ?? "project-1" } }),
               ...(n.sources ? { source_fact_ids: n.sources } : {}),
             })),
             source_facts: Object.fromEntries(
@@ -66,6 +66,39 @@ const block = (harness: FakePluginHarness) => {
   const calls = harness.sdk.callsTo("threads.queuedMessages.update") as Array<[any]>;
   return calls.length === 0 ? null : (calls.at(-1)![0].input.at(-1).text as string);
 };
+
+describe("auto-recall: secrets and provenance", () => {
+  it("does not search when a user supplies a 2FA seed", async () => {
+    reply([]);
+    const harness = await load();
+    const text = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP\nнастрой вход, пожалуйста";
+
+    const decision = await runHook(harness, dispatchCtx({ input: { blocks: [textBlock(text)], text } }));
+    await send(harness, text);
+
+    expect(decision).toEqual({ action: "proceed" });
+    expect(mock.requests).toEqual([]);
+  });
+
+  it("keeps only safe, attributable notes and drops multi-source summaries", async () => {
+    reply([
+      { id: "local", text: "Дамп проверяют через pg_restore", project: "project-1" },
+      { id: "foreign", text: "Дамп чужого проекта", project: "proj-other", reranker: 0.99 },
+      { id: "unknown", text: "Дамп без происхождения", project: null, reranker: 0.99 },
+      { id: "past", text: "Ветка не слита. Позже ветка слита", sources: ["old", "now"], reranker: 0.99 },
+      { id: "secret", text: "Пароль для входа: `NotARealPassword12345`.", project: "project-1" },
+    ], { old: "project-1", now: "project-1" });
+    const harness = await load();
+
+    await send(harness, "Помоги настроить резервное копирование базы Hindsight");
+
+    const shown = block(harness)!;
+    expect(shown).toContain("Дамп проверяют через pg_restore");
+    for (const bad of ["Дамп чужого проекта", "Дамп без происхождения", "Ветка не слита", "NotARealPassword12345"]) {
+      expect(shown).not.toContain(bad);
+    }
+  });
+});
 
 describe("auto-recall: short messages get the thread's context", () => {
   it("adds the thread title and the end of the last answer to a short message", async () => {
@@ -136,12 +169,12 @@ describe("auto-recall: relevance floor and project", () => {
     expect(block(harness)).toContain("Заметка без оценки");
   });
 
-  it("asks a note from another project for a score of 0.6", async () => {
+  it("never admits foreign or unscoped notes based on score", async () => {
     reply([
       { id: "same", text: "Своя заметка 0.4", reranker: 0.4, project: "project-1" },
       { id: "weak", text: "Чужая заметка 0.4", reranker: 0.4, project: "proj-other" },
       { id: "strong", text: "Чужая заметка 0.7", reranker: 0.7, project: "proj-other" },
-      { id: "nobody", text: "Ничья заметка 0.4", reranker: 0.4 },
+      { id: "nobody", text: "Ничья заметка 0.4", project: null, reranker: 0.4 },
     ]);
     const harness = await load();
 
@@ -149,8 +182,8 @@ describe("auto-recall: relevance floor and project", () => {
 
     const shown = block(harness)!;
     expect(shown).toContain("Своя заметка 0.4");
-    expect(shown).toContain("Чужая заметка 0.7");
-    expect(shown).toContain("Ничья заметка 0.4");
+    expect(shown).not.toContain("Чужая заметка 0.7");
+    expect(shown).not.toContain("Ничья заметка 0.4");
     expect(shown).not.toContain("Чужая заметка 0.4");
   });
 
@@ -159,6 +192,7 @@ describe("auto-recall: relevance floor and project", () => {
       [
         { id: "o-mixed", text: "Наблюдение и своё, и чужое", reranker: 0.4, sources: ["f1", "f2"] },
         { id: "o-other", text: "Наблюдение только чужое", reranker: 0.4, sources: ["f3"] },
+        { id: "o-same", text: "Наблюдение только своё", reranker: 0.4, sources: ["f2"] },
       ],
       { f1: "proj-other", f2: "project-1", f3: "proj-other" },
     );
@@ -166,7 +200,8 @@ describe("auto-recall: relevance floor and project", () => {
 
     await send(harness, text);
 
-    expect(block(harness)).toContain("Наблюдение и своё, и чужое");
+    expect(block(harness)).toContain("Наблюдение только своё");
+    expect(block(harness)).not.toContain("Наблюдение и своё, и чужое");
     expect(block(harness)).not.toContain("Наблюдение только чужое");
   });
 
@@ -187,15 +222,15 @@ describe("auto-recall: a one-line observation gets its context", () => {
   function replyWith(results: unknown[], facts: Record<string, string>) {
     mock.reply((r) =>
       r.path.endsWith("/memories/recall")
-        ? { body: { results, source_facts: Object.fromEntries(Object.entries(facts).map(([id, t]) => [id, { id, text: t }])), trace: {} } }
+        ? { body: { results, source_facts: Object.fromEntries(Object.entries(facts).map(([id, t]) => [id, { id, text: t, metadata: { project_id: "project-1" } }])), trace: {} } }
         : { body: {} },
     );
   }
 
-  it("adds the longest source fact to a short observation", async () => {
+  it("adds the source fact to a short observation", async () => {
     replyWith(
-      [{ id: "o1", text: "Merge остановлен.", type: "observation", source_fact_ids: ["f1", "f2"], scores: { final: 0.9, reranker: 0.9 } }],
-      { f1: "MR !24 ждёт ревью", f2: "MR !24 в readyline остаётся Draft, auto-merge выключен до ревью владельца" },
+      [{ id: "o1", text: "Merge остановлен.", type: "observation", source_fact_ids: ["f2"], scores: { final: 0.9, reranker: 0.9 } }],
+      { f2: "MR !24 в readyline остаётся Draft, auto-merge выключен до ревью владельца" },
     );
     const harness = await load();
 
@@ -217,8 +252,8 @@ describe("auto-recall: a one-line observation gets its context", () => {
   it("asks a short observation with no source text for a score of 0.5", async () => {
     replyWith(
       [
-        { id: "o1", text: "Port-forward'ы погашены.", type: "observation", scores: { final: 0.4, reranker: 0.4 } },
-        { id: "o2", text: "Бэкап делает pg_dump.", type: "observation", scores: { final: 0.55, reranker: 0.55 } },
+        { id: "o1", text: "Port-forward'ы погашены.", type: "observation", metadata: { project_id: "project-1" }, scores: { final: 0.4, reranker: 0.4 } },
+        { id: "o2", text: "Бэкап делает pg_dump.", type: "observation", metadata: { project_id: "project-1" }, scores: { final: 0.55, reranker: 0.55 } },
       ],
       {},
     );
@@ -245,19 +280,10 @@ describe("auto-recall and auto-retain thresholds are settings", () => {
     expect(block(harness)).toBeNull();
   });
 
-  it("uses the floor for another project from the settings", async () => {
-    reply([{ id: "a", text: "Чужая заметка 0.5", reranker: 0.5, project: "proj-other" }]);
-    const harness = await load({ minRerankerOtherProject: 0.45 });
-
-    await send(harness, text);
-
-    expect(block(harness)).toContain("Чужая заметка 0.5");
-  });
-
   it("uses the floor for a bare one-line observation from the settings", async () => {
     mock.reply((r) =>
       r.path.endsWith("/memories/recall")
-        ? { body: { results: [{ id: "o1", text: "Port-forward'ы погашены.", type: "observation", scores: { final: 0.4, reranker: 0.4 } }], trace: {} } }
+        ? { body: { results: [{ id: "o1", text: "Port-forward'ы погашены.", type: "observation", metadata: { project_id: "project-1" }, scores: { final: 0.4, reranker: 0.4 } }], trace: {} } }
         : { body: {} },
     );
     const harness = await load({ minRerankerShortNote: 0.35 });
@@ -292,7 +318,7 @@ describe("auto-recall: a short message takes notes of its own project only", () 
   const notes: Note[] = [
     { id: "same", text: "Своя заметка проекта", reranker: 0.9, project: "project-1" },
     { id: "other", text: "Чужая заметка 0.99", reranker: 0.99, project: "proj-other" },
-    { id: "none", text: "Ничья заметка 0.99", reranker: 0.99 },
+    { id: "none", text: "Ничья заметка 0.99", project: null, reranker: 0.99 },
   ];
 
   it("drops notes of another project and with no project, however high they score", async () => {
@@ -307,13 +333,13 @@ describe("auto-recall: a short message takes notes of its own project only", () 
     expect(shown).not.toContain("Ничья заметка 0.99");
   });
 
-  it("keeps them for a long message", async () => {
+  it("drops them for a long message too", async () => {
     reply(notes);
     const harness = await load();
 
     await send(harness, "Помоги настроить резервное копирование базы Hindsight");
 
-    expect(block(harness)).toContain("Чужая заметка 0.99");
-    expect(block(harness)).toContain("Ничья заметка 0.99");
+    expect(block(harness)).not.toContain("Чужая заметка 0.99");
+    expect(block(harness)).not.toContain("Ничья заметка 0.99");
   });
 });

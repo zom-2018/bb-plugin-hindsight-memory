@@ -17,7 +17,7 @@ afterEach(async () => {
   await mock.close();
 });
 
-const note = (i: number, chars = 590) => ({ id: `n${i}`, text: `Запись ${i}: ${"я".repeat(chars - 12)}`, type: "world" });
+const note = (i: number, chars = 590) => ({ id: `n${i}`, text: `Запись ${i}: ${"я".repeat(chars - 12)}`, type: "world", metadata: { project_id: "project-1" } });
 const EIGHT = Array.from({ length: 8 }, (_, i) => note(i));
 const recallAlways = (results = EIGHT) => mock.reply(() => ({ body: { results, trace: {} } }));
 

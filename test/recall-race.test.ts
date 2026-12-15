@@ -21,7 +21,7 @@ afterEach(async () => {
 const STALE = () => new Error("HTTP 409: Queued message changed since editing began");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const logs = (harness: FakePluginHarness) => harness.logEntries.map((e) => e.message);
-const NOTE = { id: "m1", text: "Дампы Hindsight лежат в /opt/hindsight/backups", type: "world" };
+const NOTE = { id: "m1", text: "Дампы Hindsight лежат в /opt/hindsight/backups", type: "world", metadata: { project_id: "project-1" } };
 
 function recallReply(delayMs = 0) {
   mock.reply(() => ({ body: { results: [NOTE], trace: {} }, delayMs }));

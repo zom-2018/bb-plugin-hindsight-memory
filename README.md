@@ -1,6 +1,6 @@
 # Hindsight Memory for bb
 
-A headless bb plugin. It gives bb agents access to a shared
+A BB plugin that gives agents access to a shared
 [Hindsight](https://github.com/vectorize-io/hindsight) memory bank over the
 Hindsight HTTP API. Any harness or machine with the same `apiUrl` and `bankId`
 reads and writes the same memory.
@@ -82,14 +82,13 @@ and limited to letters, digits and `._:@/+-`.
 | `enableReflect` | `false` | let agents call reflect (server-side LLM call) |
 | `timeoutMs` | `60000` | per-request timeout; `hindsight_reflect` always waits 290000 (an LLM call on the server; Node's fetch stops at 300 s) |
 | `autoRecall` | `false` | add recalled memory to each user message (see below) |
-| `autoReflect` | `false` | summarise memory for the first message of a new thread, waiting up to 60 s for it (see below) |
+| `autoReflect` | `false` | wait up to 90 seconds for a memory summary before the first turn |
 | `autoReflectApiUrl` | empty | Hindsight API for auto-reflect only; empty: `apiUrl` |
 | `autoRetain` | `false` | save each finished turn to the bank (see below) |
 | `showSources` | `false` | label each recalled note with its source (see Provenance); applies to the tool and auto-recall |
 | `minReranker` | `0.3` | auto-recall: drop notes the reranker scored lower |
-| `minRerankerOtherProject` | `0.6` | auto-recall: floor for a note from another bb project |
 | `minRerankerShortNote` | `0.5` | auto-recall: floor for an observation under 60 characters with no source text |
-| `shortQueryChars` | `40` | auto-recall: a shorter message is searched with the thread title and the end of the last answer, and takes notes of its own project only |
+| `shortQueryChars` | `40` | auto-recall: a shorter message is searched with the thread title and the end of the last answer |
 | `minFollowUpChars` | `240` | auto-retain: shortest answer saved from a turn no user message started |
 
 ## Automatic recall and retain
@@ -103,7 +102,10 @@ adds it to the queued message as an agent-only block (the agent sees it, the
 person does not), and asks core to dispatch again. Every failure sends the
 message on without memory. The message waits for the recall (at most 8 s) and
 shows as a queued card meanwhile. Steers, agent and system messages, and
-"Send now" are not enriched.
+"Send now" are not enriched. Auto-recall keeps only notes with a verified
+source in the current BB project. It excludes observations consolidated from
+multiple facts, which can conflate decisions from different dates. Use the
+manual tools when you need to search across projects.
 
 The block stays in the thread's context for good, so it is kept small. It is
 cut to 3000 characters (lowest ranked notes go first, a line says how many were
@@ -157,18 +159,16 @@ turn) is saved when it is dispatched, not before. Messages written by agents
 or the system, hidden threads, empty answers and text that looks like a secret
 are skipped. The text goes to the server's LLM for fact extraction.
 
-**autoReflect.** The first user message of a new thread (bb status `pending`,
-not hidden) starts one reflect over the bank, with budget `low`, and waits for
-it at most 60 s (the upstream `hindsight-coding-agents` integration waits 15 s).
-An answer that comes in time is added to that message; while it waits the recall
-runs too, and both go into one agent-only block. A later answer is held for the
-thread's next user message and added to it once. A message sent after the 60 s
-but before the answer is not held and gets none.
+**autoReflect.** The first user message of a new visible thread waits for one
+reflect request, for at most 90 seconds. When enabled, auto-recall runs in
+parallel. The plugin adds available memory to that first message only. If
+neither lookup yields usable memory, BB shows a notice and starts the thread.
 
-The query asks for past, attributed facts and decisions only, never for advice
-in the imperative, at most 200 words, and for `NO_RELEVANT_MEMORY` when the bank
-holds nothing; such an answer is dropped. Its rules follow the upstream
-integration. The block is `source="auto-reflect"`, at most 4000 characters.
+Reflect uses raw facts and experiences, not consolidated observations or mental
+models. The plugin discards summaries with no source facts or with sources
+outside the current BB project. It asks for dated facts and the latest confirmed
+decision when records conflict. The block is `source="auto-reflect"`, at most
+4000 characters.
 
 Reflect is an LLM call on the server. `autoReflectApiUrl` sends it to another
 Hindsight API, such as a second process on the same database with a faster
@@ -196,7 +196,7 @@ auto-recall: hold thread=thr_…
 auto-recall: memory added thread=thr_… row=… query_chars=48 results=5 block_chars=612 recall_ms=174 total_ms=190
 auto-recall: no memory found | failed (status=500 | error=…)
 auto-recall: server down, messages go on without memory pause_ms=60000 | server back
-auto-reflect: started | ready answer_chars=1999 ms=17000 | nothing to add | added first=true wait_ms=… | not ready for the first message | skipped reason=busy | failed
+auto-reflect: started | ready answer_chars=1999 ms=17000 | nothing to add | added wait_ms=… | skipped reason=busy | failed
 auto-retain: saved thread=thr_… harness=claude-code chars=214 ms=35
 auto-retain: skipped thread=thr_… reason=hidden | no-answer | secret
 tool hindsight_recall: ok thread=thr_… bank=… results=3 ms=120
@@ -208,10 +208,13 @@ settings line names a changed secret as `apiKey=set` or `unset`.
 
 ## Safety
 
-- Retain refuses text that matches common key and token shapes, and sends nothing.
-  This is a heuristic, not a secret scanner.
-- Errors come back as `isError` results. The API key never appears in them.
+- The plugin refuses recognized password, 2FA seed, key, and token shapes on the
+  way into Hindsight and filters them from output. This is a heuristic. Never
+  paste secrets into a thread or pass them to a memory tool.
+- HTTP errors report the status, not the response body.
 - Retain and reflect send text to LLM providers configured on the Hindsight server.
+  The automatic project filter controls what the plugin injects. It does not
+  partition the shared bank or replace access control.
 
 ## Layout
 
@@ -225,7 +228,7 @@ settings line names a changed secret as `apiKey=set` or `unset`.
 - `lib/hindsight-client.ts`: HTTP client, timeout, cancel, error mapping.
 - `lib/breaker.ts`: stops auto-recall while the server is down.
 - `lib/reflect.ts`: the auto-reflect query and its block.
-- `lib/secret-guard.ts`: secret-shape check used before retain.
+- `lib/secret-guard.ts`: credential shape checks at the memory boundary.
 - `test/hindsight.test.ts`, `test/auto.test.ts`, `test/logs.test.ts`, `test/provenance.test.ts`, `test/recall-limits.test.ts`, `test/retain-turns.test.ts`, `test/recall-race.test.ts`, `test/recall-group.test.ts`, `test/limit.test.ts`, `test/recall-concurrency.test.ts`, `test/breaker.test.ts`, `test/auto-reflect.test.ts`: tests against a local mock HTTP server and the SDK fake host. They never call a live API.
 
 ## Development

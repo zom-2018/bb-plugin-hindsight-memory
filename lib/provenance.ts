@@ -105,19 +105,18 @@ function projectOf(metadata: unknown): string {
   return metadata && typeof metadata === "object" ? clean((metadata as Record<string, unknown>).project_id) : "";
 }
 
-/** Projects a note came from: its own, or those of the raw facts an observation was built from. */
-export function projectsOf(
+/** Auto-recall admits one verified project source. Consolidation can merge past and current claims. */
+export function belongsToProject(
   result: SourceResult,
   sourceFacts: Record<string, { metadata?: unknown }> | null | undefined,
-): Set<string> {
+  projectId: string | undefined,
+): boolean {
+  if (!projectId) return false;
   const own = projectOf(result.metadata);
-  if (own) return new Set([own]);
-  const out = new Set<string>();
-  for (const id of result.source_fact_ids ?? []) {
-    const project = projectOf(sourceFacts?.[id]?.metadata);
-    if (project) out.add(project);
-  }
-  return out;
+  if (own && own !== projectId) return false;
+  const ids = result.source_fact_ids ?? [];
+  if (ids.length === 0) return own === projectId;
+  return ids.length === 1 && projectOf(sourceFacts?.[ids[0]]?.metadata) === projectId;
 }
 
 /**

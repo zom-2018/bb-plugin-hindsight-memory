@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { makePluginAgentConfigurationContext, type FakePluginHarness } from "@get-bb/plugin-sdk/testing";
+import type { FakePluginHarness } from "@get-bb/plugin-sdk/testing";
 import {
   BANK,
   USER_TEXT,
+  configureAgent,
   createLoader,
   dispatchCtx,
   finishTurn,
@@ -38,14 +39,12 @@ function configureFor(
   threadId: string,
   extra: { provider?: string; model?: string; host?: string; project?: string } = {},
 ) {
-  return harness.behavior.resolveAgentConfiguration(
-    makePluginAgentConfigurationContext({
-      thread: { id: threadId },
-      provider: { id: extra.provider ?? "pi-bolt", model: extra.model ?? "session-model" },
-      host: { id: "host-1", name: extra.host ?? "exec-host" },
-      project: { id: extra.project ?? "proj-9" },
-    }),
-  );
+  return configureAgent(harness, {
+    thread: { id: threadId },
+    provider: { id: extra.provider ?? "pi-bolt", model: extra.model ?? "session-model" },
+    host: { id: "host-1", name: extra.host ?? "exec-host" },
+    project: { id: extra.project ?? "proj-9" },
+  });
 }
 
 type DispatchOverrides = NonNullable<Parameters<typeof dispatchCtx>[0]>;
@@ -411,6 +410,7 @@ describe("auto-recall with showSources", () => {
   it("labels each memory in the agent-only block and asks for source facts", async () => {
     sourced();
     const harness = await load({ autoRecall: true, showSources: true });
+    await configureFor(harness, "thread-1");
 
     await harness.emitThreadEvent("message.queued", { entry: queuedUs() });
 
@@ -423,6 +423,7 @@ describe("auto-recall with showSources", () => {
   it("adds no labels when the setting is off, though source facts still come for the project check", async () => {
     sourced();
     const harness = await load({ autoRecall: true });
+    await configureFor(harness, "thread-1");
 
     await harness.emitThreadEvent("message.queued", { entry: queuedUs() });
 

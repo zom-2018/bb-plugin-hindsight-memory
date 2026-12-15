@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { makePluginAgentConfigurationContext, type FakePluginHarness } from "@get-bb/plugin-sdk/testing";
-import { BANK, createLoader, isErrorResult, startMockApi, textOf, type MockApi } from "./helpers";
+import type { FakePluginHarness } from "@get-bb/plugin-sdk/testing";
+import { BANK, configureAgent, createLoader, isErrorResult, startMockApi, textOf, type MockApi } from "./helpers";
 
 const loader = createLoader();
 const load = loader.load;
@@ -34,6 +34,34 @@ describe("tool registration", () => {
   it("adds hindsight_retain when allowRetain is true", async () => {
     const harness = await load({ apiUrl: mock.url, bankId: BANK, allowRetain: true });
     expect(toolNames(harness)).toEqual(["hindsight_recall", "hindsight_retain"]);
+  });
+});
+
+describe("memory tool secret boundary", () => {
+  const seed = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+  const password = "Пароль для входа в веб-версию: `NotARealPassword12345`.";
+
+  it.each(["hindsight_recall", "hindsight_reflect"])("does not send a 2FA seed via %s", async (tool) => {
+    const harness = await load({ apiUrl: mock.url, bankId: BANK, enableReflect: true });
+    const result = await harness.behavior.callAgentTool(tool, { query: `2FA: ${seed}` });
+
+    expect(isErrorResult(result)).toBe(true);
+    expect(mock.requests).toEqual([]);
+    expect(textOf(result)).not.toContain(seed);
+  });
+
+  it("does not return a password in recall or reflect", async () => {
+    mock.reply((r) => ({ body: r.path.endsWith("/reflect")
+      ? { text: password }
+      : { results: [{ id: "1", text: password }, { id: "2", text: "Дамп готов" }], trace: {} } }));
+    const harness = await load({ apiUrl: mock.url, bankId: BANK, enableReflect: true });
+
+    const recall = await harness.behavior.callAgentTool("hindsight_recall", { query: "backup" });
+    const reflect = await harness.behavior.callAgentTool("hindsight_reflect", { query: "backup" });
+
+    expect(textOf(recall)).toBe("- [memory] Дамп готов");
+    expect(isErrorResult(reflect)).toBe(true);
+    expect(textOf(reflect)).not.toContain("NotARealPassword12345");
   });
 });
 
@@ -105,7 +133,7 @@ describe("hindsight_recall", () => {
     expect(lines).toHaveLength(20);
   });
 
-  it("returns isError on HTTP 500 with the status and a truncated body", async () => {
+  it("returns the HTTP status but not the response body", async () => {
     const apiKey = "test-key-500-secret";
     mock.reply(() => ({ status: 500, text: "x".repeat(900) }));
     const harness = await load({ apiUrl: mock.url, bankId: BANK, apiKey });
@@ -115,7 +143,7 @@ describe("hindsight_recall", () => {
     expect(isErrorResult(result)).toBe(true);
     const text = textOf(result);
     expect(text).toContain("500");
-    expect(text.length).toBeLessThan(400);
+    expect(text).toBe("Hindsight API ответил 500.");
     expect(text).not.toContain(apiKey);
   });
 
@@ -265,9 +293,7 @@ describe("hindsight_retain", () => {
 });
 
 function configureFor(harness: FakePluginHarness, threadId: string, providerId: string) {
-  return harness.behavior.resolveAgentConfiguration(
-    makePluginAgentConfigurationContext({ thread: { id: threadId }, provider: { id: providerId } }),
-  );
+  return configureAgent(harness, { thread: { id: threadId }, provider: { id: providerId } });
 }
 
 describe("agent configuration", () => {

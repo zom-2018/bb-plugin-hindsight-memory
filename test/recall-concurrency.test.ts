@@ -30,7 +30,7 @@ const updates = (h: FakePluginHarness) => h.sdk.callsTo("threads.queuedMessages.
 function recallDistinct(delayMs: number) {
   mock.reply((r) => {
     const n = String(r.body.query).match(/message (\d+)/)?.[1] ?? "0";
-    return { body: { results: [{ id: `n${n}`, text: `Заметка ${n}`, type: "world" }], trace: {} }, delayMs };
+    return { body: { results: [{ id: `n${n}`, text: `Заметка ${n}`, type: "world", metadata: { project_id: "project-1" } }], trace: {} }, delayMs };
   });
 }
 
@@ -44,8 +44,8 @@ const row = (i: number, threadId = "thread-1", extra: Parameters<typeof queuedUs
 const queueAll = (h: FakePluginHarness, rows: Array<ReturnType<typeof row>>) =>
   Promise.all(rows.map((entry) => h.emitThreadEvent("message.queued", { entry })));
 
-function viaPlugin(settings: Record<string, string | number | boolean> = {}) {
-  return loader.load({ apiUrl: mock.url, bankId: BANK, autoRecall: true, ...settings }, { threads: updateOk } as never);
+function viaPlugin() {
+  return loader.load({ apiUrl: mock.url, bankId: BANK, autoRecall: true }, { threads: updateOk } as never);
 }
 
 /** The auto module on its own, so the limits can be made small and fast. */
@@ -59,10 +59,12 @@ async function viaAuto(
     sdk: { threads: { queuedMessages: { update, list: async () => [] } } } as never,
   });
   harnesses.push(harness);
+  const facts = new FactsStore();
+  facts.update("thread-1", { projectId: "project-1" });
   registerAuto(bb, {
     cfg: () => ({ autoRecall: cfg.autoRecall, autoRetain: false, showSources: false, bankId: BANK, ...DEFAULT_THRESHOLDS }),
     conn: () => ({ apiUrl: mock.url, bankId: BANK, apiKey: "", timeoutMs: 60000 }),
-    facts: new FactsStore(),
+    facts,
     limits,
   });
   return { harness, cfg };
@@ -241,7 +243,7 @@ describe("auto-recall: a row that waits for a slot", () => {
   });
 
   it("notes taken by an earlier row of the burst are not given again to a later one", async () => {
-    mock.reply(() => ({ body: { results: [{ id: "same", text: "Одна и та же заметка", type: "world" }], trace: {} }, delayMs: 30 }));
+    mock.reply(() => ({ body: { results: [{ id: "same", text: "Одна и та же заметка", type: "world", metadata: { project_id: "project-1" } }], trace: {} }, delayMs: 30 }));
     const harness = await viaPlugin();
 
     await queueAll(harness, Array.from({ length: 8 }, (_, i) => row(i + 1)));

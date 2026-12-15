@@ -1,7 +1,9 @@
-// Heuristic guard against writing credentials into shared memory.
-// It catches common token shapes only. It is not a complete secret scanner.
+// Heuristic for credentials crossing the shared memory boundary, not a complete secret scanner.
 
 const SECRET_PATTERNS: Array<[label: string, pattern: RegExp]> = [
+  ["totp-seed", /\botpauth:\/\/|\b[A-Z2-7]{32,64}={0,6}\b|^\s*[`"']?[A-Z2-7]{16,31}={0,6}[`"']?\s*$/m],
+  ["totp-seed", /(?:\b(?:totp|2fa|otp)[_ -]*(?:seed|secret|key)?|секрет(?:ный ключ)?\s+2FA)[ \t]*[:=][ \t]*[`"']?[a-z2-7]{16,}/i],
+  ["password", /(?:\b(?:[a-z0-9]+[_-])*(?:password|passwd|passphrase)|пароль)(?:[ \t]+[^\r\n:=`]{0,80})?[ \t]*[:=][ \t]*(?:[`"'][^`"'\s]{6,}[`"']|(?=[^\s`"']*[\d!@#$%^&*_+~./-])[^\s`"']{8,})/iu],
   ["api-key", /\bsk-[A-Za-z0-9_-]{20,}/],
   ["github-token", /\bgh[pousr]_[A-Za-z0-9]{20,}/],
   ["aws-access-key", /\bAKIA[0-9A-Z]{16}\b/],

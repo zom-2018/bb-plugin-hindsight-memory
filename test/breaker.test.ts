@@ -23,7 +23,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const logs = (h: FakePluginHarness) => h.logEntries.map((e) => e.message);
 const updates = (h: FakePluginHarness) => h.sdk.callsTo("threads.queuedMessages.update");
 const row = (i: number) => queuedUs(`r${i}`, { content: [textBlock(`Queued message ${i} about the Vega cluster`)] });
-const note = { body: { results: [{ id: "m1", text: "Vega runs on three nodes", type: "world" }], trace: {} } };
+const note = { body: { results: [{ id: "m1", text: "Vega runs on three nodes", type: "world", metadata: { project_id: "project-1" } }], trace: {} } };
 
 function load(opts: { apiUrl?: string; perThread?: number; cooldownMs?: number } = {}) {
   const { bb, harness } = createFakePluginHost({
@@ -31,10 +31,12 @@ function load(opts: { apiUrl?: string; perThread?: number; cooldownMs?: number }
     sdk: { threads: { queuedMessages: { update: async () => ({}), list: async () => [] } } } as never,
   });
   harnesses.push(harness);
+  const facts = new FactsStore();
+  facts.update("thread-1", { projectId: "project-1" });
   registerAuto(bb, {
     cfg: () => ({ autoRecall: true, autoRetain: false, showSources: false, bankId: BANK, ...DEFAULT_THRESHOLDS }),
     conn: () => ({ apiUrl: opts.apiUrl ?? mock.url, bankId: BANK, apiKey: "", timeoutMs: 60000 }),
-    facts: new FactsStore(),
+    facts,
     limits: { perThread: opts.perThread, breakerCooldownMs: opts.cooldownMs ?? 60_000 },
   });
   return harness;

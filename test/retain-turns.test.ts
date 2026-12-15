@@ -212,7 +212,7 @@ describe("auto-retain: messages from the queue", () => {
   it("saves the message that auto-recall held once it is dispatched, without the memory block", async () => {
     mock.reply((r) =>
       r.path.endsWith("/memories/recall")
-        ? { body: { results: [{ id: "m1", text: "заметка из памяти", type: "world" }], trace: {} } }
+        ? { body: { results: [{ id: "m1", text: "заметка из памяти", type: "world", metadata: { project_id: "project-1" } }], trace: {} } }
         : { body: { success: true, bank_id: BANK, items_count: 1, async: true } },
     );
     const harness = await load({ autoRecall: true });

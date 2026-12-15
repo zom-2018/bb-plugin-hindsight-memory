@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import {
   createFakePluginHost,
   makeMessageDispatchHookContext,
+  makePluginAgentConfigurationContext,
   makeQueueEntry,
   makeThreadResponse,
   type CreateFakePluginHostOptions,
@@ -106,12 +107,17 @@ export function createLoader() {
       const { bb, harness } = createFakePluginHost({ pluginId: "hindsight-memory", settings, sdk });
       harnesses.push(harness);
       await plugin(bb);
+      if (settings.autoRecall) await configureAgent(harness, { thread: { id: "thread-1" }, project: { id: "project-1" } });
       return harness;
     },
     async disposeAll() {
       for (const harness of harnesses.splice(0)) await harness.lifecycle.dispose();
     },
   };
+}
+
+export function configureAgent(harness: FakePluginHarness, context: Parameters<typeof makePluginAgentConfigurationContext>[0]) {
+  return harness.behavior.resolveAgentConfiguration(makePluginAgentConfigurationContext(context));
 }
 
 export const PLUGIN = "hindsight-memory";

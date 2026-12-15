@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FakePluginHarness } from "@get-bb/plugin-sdk/testing";
-import { BANK, createLoader, queuedUs, startMockApi, updateOk, type MockApi } from "./helpers";
+import { BANK, configureAgent, createLoader, queuedUs, startMockApi, updateOk, type MockApi } from "./helpers";
 
 const loader = createLoader();
 let mock: MockApi;
@@ -17,6 +17,7 @@ const note = (i: number, chars = 590, id = `n${i}`) => ({
   id,
   text: `Запись ${i}: ${"я".repeat(chars - 12)}`,
   type: "world",
+  metadata: { project_id: "project-1" },
 });
 
 /** Each recall request gets the next list; the last list repeats. */
@@ -29,8 +30,10 @@ function load(settings: Record<string, string | number | boolean> = {}, threads:
   return loader.load({ apiUrl: mock.url, bankId: BANK, autoRecall: true, ...settings }, { threads } as never);
 }
 
-const queueRow = (harness: FakePluginHarness, id: string, threadId = "thread-1") =>
-  harness.emitThreadEvent("message.queued", { entry: queuedUs(id, { threadId }) });
+const queueRow = async (harness: FakePluginHarness, id: string, threadId = "thread-1") => {
+  if (threadId !== "thread-1") await configureAgent(harness, { thread: { id: threadId }, project: { id: "project-1" } });
+  return harness.emitThreadEvent("message.queued", { entry: queuedUs(id, { threadId }) });
+};
 
 const blocks = (harness: FakePluginHarness) =>
   (harness.sdk.callsTo("threads.queuedMessages.update") as Array<[any]>).map(([args]) => args.input[1].text as string);
@@ -81,6 +84,7 @@ describe("auto-recall: the block has a ceiling", () => {
       body: { results: Array.from({ length: 8 }, (_, i) => ({ ...note(i), metadata: meta })), trace: {} },
     }));
     const harness = await load({ showSources: true });
+    await configureAgent(harness, { thread: { id: "thread-1" }, project: { id: meta.project_id } });
 
     await queueRow(harness, "q1");
 

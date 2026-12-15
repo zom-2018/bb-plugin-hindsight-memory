@@ -37,7 +37,8 @@
     "branding": {
       "icon": "Brain"
     },
-    "server": "./server.ts"
+    "server": "./server.ts",
+    "app": "./app.tsx"
   },
   "bbMarketplace": {
     "category": "memory-and-context"

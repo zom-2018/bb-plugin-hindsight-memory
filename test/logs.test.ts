@@ -30,7 +30,7 @@ const MEMORY_TEXT = "Дампы Hindsight лежат в /opt/hindsight/backups";
 const ANSWER_TEXT = "Создал расписание pg_dump на 03:00.";
 
 const memoryReply = () =>
-  mock.reply(() => ({ body: { results: [{ id: "m1", text: MEMORY_TEXT, type: "world" }], trace: {} } }));
+  mock.reply(() => ({ body: { results: [{ id: "m1", text: MEMORY_TEXT, type: "world", metadata: { project_id: "project-1" } }], trace: {} } }));
 const retainOk = () => mock.reply(() => ({ body: { success: true, bank_id: BANK, items_count: 1, async: true } }));
 
 function load(settings: Record<string, string | number | boolean> = {}, threads = updateOk) {
@@ -241,7 +241,7 @@ describe("privacy of the log", () => {
   it("never contains user text, memory text, the answer or the API key over a full flow", async () => {
     mock.reply((r) =>
       r.path.endsWith("/memories/recall")
-        ? { body: { results: [{ id: "m1", text: MEMORY_TEXT, type: "world" }], trace: {} } }
+        ? { body: { results: [{ id: "m1", text: MEMORY_TEXT, type: "world", metadata: { project_id: "project-1" } }], trace: {} } }
         : { body: { success: true, bank_id: BANK, items_count: 1, async: true } },
     );
     const harness = await load({ apiKey: API_KEY, autoRecall: true, autoRetain: true, allowRetain: true });

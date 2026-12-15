@@ -1,6 +1,6 @@
 // bb-plugin-hindsight-memory: shared Hindsight memory for bb agents.
 //
-// Headless plugin: no UI. It registers agent tools that call the Hindsight
+// The server registers agent tools that call the Hindsight
 // HTTP API, so every harness and machine that points at the same apiUrl and
 // bankId reads and writes one memory. A thread instruction tells the agent
 // when to use them. Optional auto-recall and auto-retain (lib/auto.ts) work on
@@ -50,7 +50,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
     autoReflect: {
       type: "boolean",
-      label: "Auto-reflect: summarise memory for the first message of a new thread and add it to the next message (an LLM call on the server)",
+      label: "Auto-reflect: wait up to 90 seconds for a project summary before the first turn",
       default: false,
     },
     autoReflectApiUrl: {
@@ -67,11 +67,6 @@ export default async function plugin(bb: BbPluginApi) {
       type: "number",
       label: "Auto-recall: lowest reranker score for a note (0-1)",
       default: DEFAULT_THRESHOLDS.minReranker,
-    },
-    minRerankerOtherProject: {
-      type: "number",
-      label: "Auto-recall: lowest score for a note from another project (0-1)",
-      default: DEFAULT_THRESHOLDS.minRerankerOtherProject,
     },
     minRerankerShortNote: {
       type: "number",
@@ -159,6 +154,7 @@ export default async function plugin(bb: BbPluginApi) {
       tags: tagsSchema.optional(),
     }),
     async execute(args, ctx) {
+      if (findSecretLike([args.query, ...(args.tags ?? [])].join("\n"))) return toolError("Поиск не отправлен: запрос похож на секрет.");
       return run(
         "hindsight_recall",
         ctx.threadId,
@@ -174,16 +170,13 @@ export default async function plugin(bb: BbPluginApi) {
               signal,
             }),
             ctx.signal,
-          ),
-        (data) => {
-          const results = (data.results ?? []).slice(0, MAX_RESULTS);
-          if (results.length === 0) return "Нет результатов.";
-          const sources = live.showSources;
-          return results
-            .map((r) => formatNoteLine(r, sources ? sourceOf(r, data.source_facts) : null, Infinity))
-            .join("\n");
-        },
-        (data) => ({ results: Math.min((data.results ?? []).length, MAX_RESULTS) }),
+          ).then((data) => (data.results ?? [])
+            .filter((r) => !findSecretLike(r.text))
+            .map((r) => formatNoteLine(r, live.showSources ? sourceOf(r, data.source_facts) : null, Infinity))
+            .filter((line) => !findSecretLike(line))
+            .slice(0, MAX_RESULTS)),
+        (lines) => lines.join("\n") || "Нет результатов.",
+        (lines) => ({ results: lines.length }),
       );
     },
   });
@@ -200,6 +193,7 @@ export default async function plugin(bb: BbPluginApi) {
         tags: tagsSchema.optional(),
       }),
       async execute(args, ctx) {
+        if (findSecretLike([args.query, ...(args.tags ?? [])].join("\n"))) return toolError("Запрос не отправлен: текст похож на секрет.");
         return run(
           "hindsight_reflect",
           ctx.threadId,
@@ -208,7 +202,11 @@ export default async function plugin(bb: BbPluginApi) {
               client.reflect(bank(), args.query, { budget: args.budget, tags: args.tags, signal }),
               ctx.signal,
             ),
-          (data) => data.text?.trim() || "Пустой ответ.",
+          (data) => {
+            const text = data.text?.trim();
+            if (text && findSecretLike(text)) throw new HindsightError("Ответ скрыт: текст похож на секрет.");
+            return text || "Пустой ответ.";
+          },
           (data) => ({ answer_chars: data.text?.trim().length ?? 0 }),
         );
       },
@@ -227,7 +225,7 @@ export default async function plugin(bb: BbPluginApi) {
         tags: tagsSchema.optional(),
       }),
       async execute(args, ctx) {
-        const leak = findSecretLike(`${args.content}\n${args.context ?? ""}`);
+        const leak = findSecretLike([args.content, args.context ?? "", ...(args.tags ?? [])].join("\n"));
         if (leak) {
           bb.log.warn(`tool hindsight_retain: refused ${kv({ thread: ctx.threadId, reason: "secret", kind: leak })}`);
           return toolError(`Не сохранено: текст похож на секрет (${leak}). Уберите секрет и повторите.`);

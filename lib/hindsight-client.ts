@@ -21,7 +21,7 @@ export class HindsightError extends Error {
   }
 }
 
-const USER_AGENT = "bb-plugin-hindsight-memory/0.7.1";
+const USER_AGENT = "bb-plugin-hindsight-memory/0.8.0";
 
 /** Runs one client call under the connection's timeout and maps every failure. */
 export async function withClient<T>(

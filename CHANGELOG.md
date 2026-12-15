@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 - `autoReflect` waits up to 90 seconds to attach a project summary to the first message. Auto-recall runs alongside it when enabled. If neither supplies context, BB starts the thread with a warning. `autoReflectApiUrl` can route reflect to a separate Hindsight API.
 - Automatic injection excludes notes of another project. `minRerankerOtherProject` is removed.

@@ -317,4 +317,12 @@ describe("auto-reflect", () => {
     await vi.waitFor(() => expect(logs(harness).filter((m) => m.startsWith("auto-reflect: ready"))).toHaveLength(2));
     expect(reflects()).toHaveLength(2);
   });
+
+  it("does not start for a child thread: the parent's brief is its context", async () => {
+    answer();
+    const harness = await load();
+
+    expect(await runHook(harness, dispatchCtx({ thread: newThread({ parentThreadId: "thread-0" }) }))).toEqual({ action: "proceed" });
+    expect(reflects()).toHaveLength(0);
+  });
 });

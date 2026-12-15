@@ -88,6 +88,7 @@ and limited to letters, digits and `._:@/+-`.
 | `showSources` | `false` | label each recalled note with its source (see Provenance); applies to the tool and auto-recall |
 | `minReranker` | `0.3` | auto-recall: drop notes the reranker scored lower |
 | `minRerankerShortNote` | `0.5` | auto-recall: floor for an observation under 60 characters with no source text |
+| `minRerankerNoProject` | `0.7` | auto-recall: floor for a note that names no project (wiki, imports, other clients); above 1 keeps them out |
 | `shortQueryChars` | `40` | auto-recall: a shorter message is searched with the thread title and the end of the last answer |
 | `minFollowUpChars` | `240` | auto-retain: shortest answer saved from a turn no user message started |
 
@@ -102,10 +103,14 @@ adds it to the queued message as an agent-only block (the agent sees it, the
 person does not), and asks core to dispatch again. Every failure sends the
 message on without memory. The message waits for the recall (at most 8 s) and
 shows as a queued card meanwhile. Steers, agent and system messages, and
-"Send now" are not enriched. Auto-recall keeps only notes with a verified
-source in the current BB project. It excludes observations consolidated from
-multiple facts, which can conflate decisions from different dates. Use the
-manual tools when you need to search across projects.
+"Send now" are not enriched. Auto-recall keeps a note when every raw fact
+behind it comes from the current BB project. A note whose facts all come from
+the thread itself is left out: the thread already holds it. A note that names
+no project (wiki, imports, other clients) needs a reranker score of
+`minRerankerNoProject`, and a message shorter than `shortQueryChars` gets
+none of those. Notes of another project never come. An observation built from
+several facts can conflate decisions from different dates. Use the manual
+tools when you need to search across projects.
 
 The block stays in the thread's context for good, so it is kept small. It is
 cut to 3000 characters (lowest ranked notes go first, a line says how many were
@@ -152,7 +157,9 @@ User (steer): <steer>              (up to 5, each cut to 1500 characters)
 Assistant: <final answer>
 ```
 
-The opening message is cut to 4000 characters and the answer to 6000. Only the
+The opening message is cut to 4000 characters and the answer to 10000. A
+child thread saves its answers without the opening message, which is the brief
+its parent wrote, and skips answers under `minFollowUpChars`. Only the
 last assistant message of the turn is saved, not tool calls or intermediate
 text. A message that only waits (held by auto-recall, queued behind a running
 turn) is saved when it is dispatched, not before. Messages written by agents
@@ -160,7 +167,8 @@ or the system, hidden threads, empty answers and text that looks like a secret
 are skipped. The text goes to the server's LLM for fact extraction.
 
 **autoReflect.** The first user message of a new visible thread waits for one
-reflect request, for at most 90 seconds. When enabled, auto-recall runs in
+reflect request, for at most 90 seconds. A child thread gets none: it starts
+from its parent's brief. When enabled, auto-recall runs in
 parallel. The plugin adds available memory to that first message only. If
 neither lookup yields usable memory, BB shows a notice and starts the thread.
 

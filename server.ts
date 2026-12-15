@@ -73,6 +73,11 @@ export default async function plugin(bb: BbPluginApi) {
       label: "Auto-recall: lowest score for a one-line observation with no source text (0-1)",
       default: DEFAULT_THRESHOLDS.minRerankerShortNote,
     },
+    minRerankerNoProject: {
+      type: "number",
+      label: "Auto-recall: lowest score for a note with no project, such as wiki or imports (0-1; above 1 keeps them out)",
+      default: DEFAULT_THRESHOLDS.minRerankerNoProject,
+    },
     shortQueryChars: {
       type: "number",
       label: "Auto-recall: a message shorter than this is searched with the thread title and last answer",

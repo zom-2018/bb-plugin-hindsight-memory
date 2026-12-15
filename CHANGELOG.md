@@ -3,7 +3,10 @@
 ## Unreleased
 
 - `autoReflect` waits up to 90 seconds to attach a project summary to the first message. Auto-recall runs alongside it when enabled. If neither supplies context, BB starts the thread with a warning. `autoReflectApiUrl` can route reflect to a separate Hindsight API.
-- Automatic injection excludes foreign and unverified sources. Auto-recall also excludes summaries consolidated from multiple facts. `minRerankerOtherProject` is removed.
+- Automatic injection excludes notes of another project. `minRerankerOtherProject` is removed.
+- Auto-recall leaves out notes whose facts all come from the thread itself: over a live fortnight 43% of the notes it added were such repeats. It takes an observation built from several facts when all of them belong to the project, and a note that names no project (wiki, imports, other clients) from a score of `minRerankerNoProject` (new setting, default 0.7; above 1 keeps them out). A message shorter than `shortQueryChars` still gets notes of its own project only.
+- A child thread gets no auto-reflect and its turns are saved without the opening message, which is the brief its parent wrote; answers under `minFollowUpChars` are skipped. 84% of the reflect summaries had gone to child threads, each held 25-45 s.
+- Auto-retain keeps 10000 characters of the answer instead of 6000.
 - Memory requests and results reject recognized passwords and 2FA seeds in addition to key and token formats. HTTP errors no longer send the response body to the agent.
 - Auto-recall stops holding messages for a minute after two recalls in a row got no answer, timed out or got a 5xx. Messages then go on at once without memory, instead of waiting the 8 s timeout each. The next message after the pause tries again. A 4xx does not count and resets the count.
 - `hindsight_reflect` waits up to 290 s, whatever `timeoutMs` says (Node's fetch stops waiting at 300 s). On a live server reflect answers took 62 s to over 180 s, so the 60 s request timeout cut them off.

@@ -20,7 +20,7 @@ import { KeyedLimiter } from "./limit";
 import { errorFields, kv } from "./log";
 import { MAX_BLOCK_CHARS, formatMemoryBlock, hasMemoryBlock, visibleText } from "./prompt";
 import { buildReflectQuery, formatReflectBlock } from "./reflect";
-import { belongsToProject, provenanceMetadata, sourceOf, type FactsStore } from "./provenance";
+import { noteScope, provenanceMetadata, sourceOf, type FactsStore } from "./provenance";
 import { findSecretLike } from "./secret-guard";
 import { ShownNotes, noteKey } from "./shown";
 
@@ -44,7 +44,8 @@ const SOURCE_FACTS_TOKENS = 2048;
 const MAX_USER_CHARS = 4000;
 const MAX_STEERS = 5;
 const MAX_STEER_CHARS = 1500;
-const MAX_ASSISTANT_CHARS = 6000;
+// One retain chunk of the server (HINDSIGHT_API_RETAIN_CHUNK_SIZE); at 6000, 63 reports a week lost their end.
+const MAX_ASSISTANT_CHARS = 10_000;
 const MAX_TRACKED = 1000;
 const MAX_UPDATE_RETRIES = 1;
 // Two failed recalls in a row (no answer, timeout or 5xx) and messages go on
@@ -72,6 +73,8 @@ export interface Thresholds {
   minReranker: number;
   /** Floor for a one-line observation with no source text to explain it. */
   minRerankerShortNote: number;
+  /** Floor for a note that names no project (wiki, imports, other clients). Above 1 keeps them out. Not measured: a first guess. */
+  minRerankerNoProject: number;
   /** A message shorter than this is searched with the thread title and the end of the last answer. */
   shortQueryChars: number;
   /** The answer of a turn no user started is saved only from this length on. */
@@ -81,6 +84,7 @@ export interface Thresholds {
 export const DEFAULT_THRESHOLDS: Thresholds = {
   minReranker: 0.3,
   minRerankerShortNote: 0.5,
+  minRerankerNoProject: 0.7,
   shortQueryChars: 40,
   minFollowUpChars: 240,
 };
@@ -218,6 +222,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     const thread = ctx.thread;
     if (ctx.initiator !== "user" || ctx.attempt !== "start-turn") return;
     if (thread.status !== "pending" || thread.visibility === "hidden" || reflected.has(thread.id)) return;
+    // A child thread starts from its parent's brief. Measured: 84% of the summaries went to child threads, each held 25-45 s.
+    if (thread.parentThreadId) return;
     if (goal.length < MIN_QUERY_CHARS || !ctx.project?.id) return;
     track(reflected, thread.id, true);
     const who = { thread: thread.id };
@@ -381,12 +387,19 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     r: NonNullable<Recalled["results"]>[number],
     sourceFacts: Recalled["source_facts"],
     projectId: string | undefined,
+    threadId: string,
+    short: boolean,
   ) {
-    if (!belongsToProject(r, sourceFacts, projectId) || findSecretLike(r.text)) return false;
+    const scope = noteScope(r, sourceFacts, projectId, threadId);
+    // The thread already holds its own notes: 43% of the notes added in a live fortnight were such repeats.
+    if (scope === "foreign" || scope === "thread" || findSecretLike(r.text)) return false;
+    // A short message is searched with the thread's context, and that query drew only noise from outside the project.
+    if (scope === "unscoped" && short) return false;
     const score = r.scores?.reranker;
+    if (score == null) return scope === "project";
     const bare = r.text.length < SHORT_NOTE_CHARS && !noteContext(r, sourceFacts);
     const c = deps.cfg();
-    return score == null || score >= Math.max(c.minReranker, bare ? c.minRerankerShortNote : 0);
+    return score >= Math.max(c.minReranker, bare ? c.minRerankerShortNote : 0, scope === "unscoped" ? c.minRerankerNoProject : 0);
   }
 
   /** Text of the longest source fact of a short note, when it adds something. */
@@ -451,7 +464,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     }
     const projectId = deps.facts.get(entry.threadId)?.projectId;
     const found = data.results ?? [];
-    const all = found.filter((r) => relevant(r, data.source_facts, projectId));
+    const short = text.length < deps.cfg().shortQueryChars;
+    const all = found.filter((r) => relevant(r, data.source_facts, projectId, entry.threadId, short));
     const dropped = found.length - all.length;
     const unseen = all.filter((r) => !shown.has(entry.threadId, noteKey(r)));
     const repeats = all.length - unseen.length;
@@ -595,7 +609,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       bb.log.debug(`auto-retain: no pending turn ${kv(who)}`);
       return;
     }
-    const followUp = turn.opening.length === 0;
+    // A child thread's opening is the brief its parent wrote: only the answer is worth keeping.
+    const followUp = Boolean(thread.parentThreadId) || turn.opening.length === 0;
     if (thread.visibility === "hidden" || !answer) {
       bb.log.info(`auto-retain: skipped ${kv({ ...who, reason: thread.visibility === "hidden" ? "hidden" : "no-answer" })}`);
       return;

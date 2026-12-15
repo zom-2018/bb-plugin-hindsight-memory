@@ -28,9 +28,11 @@ afterEach(async () => {
 const load = (settings: Record<string, string | number | boolean> = {}) =>
   loader.load({ apiUrl: mock.url, bankId: BANK, autoRecall: true, ...settings }, { threads: updateOk } as never);
 
-type Note = { id: string; text: string; reranker?: number; project?: string | null; sources?: string[] };
+type Note = { id: string; text: string; reranker?: number; project?: string | null; thread?: string; sources?: string[] };
 
-function reply(notes: Note[], sourceProjects: Record<string, string> = {}) {
+const provenance = (project: string, thread?: string) => ({ project_id: project, ...(thread ? { thread_id: thread } : {}) });
+
+function reply(notes: Note[], sourceProjects: Record<string, string> = {}, sourceThreads: Record<string, string> = {}) {
   mock.reply((r) =>
     r.path.endsWith("/memories/recall")
       ? {
@@ -40,11 +42,11 @@ function reply(notes: Note[], sourceProjects: Record<string, string> = {}) {
               text: `${n.text}: подробности о настройке резервного копирования базы`,
               type: n.sources ? "observation" : "world",
               ...(n.reranker === undefined ? {} : { scores: { final: n.reranker, reranker: n.reranker } }),
-              ...(n.sources || n.project === null ? {} : { metadata: { project_id: n.project ?? "project-1" } }),
+              ...(n.sources || n.project === null ? {} : { metadata: provenance(n.project ?? "project-1", n.thread) }),
               ...(n.sources ? { source_fact_ids: n.sources } : {}),
             })),
             source_facts: Object.fromEntries(
-              Object.entries(sourceProjects).map(([id, project]) => [id, { id, text: "src", metadata: { project_id: project } }]),
+              Object.entries(sourceProjects).map(([id, project]) => [id, { id, text: "src", metadata: provenance(project, sourceThreads[id]) }]),
             ),
             trace: {},
           },
@@ -80,7 +82,7 @@ describe("auto-recall: secrets and provenance", () => {
     expect(mock.requests).toEqual([]);
   });
 
-  it("keeps only safe, attributable notes and drops multi-source summaries", async () => {
+  it("keeps notes of the project, summaries of its facts and unscoped notes that score high; drops foreign notes and secrets", async () => {
     reply([
       { id: "local", text: "Дамп проверяют через pg_restore", project: "project-1" },
       { id: "foreign", text: "Дамп чужого проекта", project: "proj-other", reranker: 0.99 },
@@ -93,8 +95,10 @@ describe("auto-recall: secrets and provenance", () => {
     await send(harness, "Помоги настроить резервное копирование базы Hindsight");
 
     const shown = block(harness)!;
-    expect(shown).toContain("Дамп проверяют через pg_restore");
-    for (const bad of ["Дамп чужого проекта", "Дамп без происхождения", "Ветка не слита", "NotARealPassword12345"]) {
+    for (const good of ["Дамп проверяют через pg_restore", "Дамп без происхождения", "Ветка не слита"]) {
+      expect(shown).toContain(good);
+    }
+    for (const bad of ["Дамп чужого проекта", "NotARealPassword12345"]) {
       expect(shown).not.toContain(bad);
     }
   });
@@ -169,7 +173,7 @@ describe("auto-recall: relevance floor and project", () => {
     expect(block(harness)).toContain("Заметка без оценки");
   });
 
-  it("never admits foreign or unscoped notes based on score", async () => {
+  it("never admits a foreign note based on score, nor an unscoped one below 0.7", async () => {
     reply([
       { id: "same", text: "Своя заметка 0.4", reranker: 0.4, project: "project-1" },
       { id: "weak", text: "Чужая заметка 0.4", reranker: 0.4, project: "proj-other" },
@@ -193,14 +197,18 @@ describe("auto-recall: relevance floor and project", () => {
         { id: "o-mixed", text: "Наблюдение и своё, и чужое", reranker: 0.4, sources: ["f1", "f2"] },
         { id: "o-other", text: "Наблюдение только чужое", reranker: 0.4, sources: ["f3"] },
         { id: "o-same", text: "Наблюдение только своё", reranker: 0.4, sources: ["f2"] },
+        { id: "o-all", text: "Наблюдение из двух своих фактов", reranker: 0.4, sources: ["f2", "f4"] },
+        { id: "o-gap", text: "Наблюдение с неизвестным источником", reranker: 0.4, sources: ["f2", "f9"] },
       ],
-      { f1: "proj-other", f2: "project-1", f3: "proj-other" },
+      { f1: "proj-other", f2: "project-1", f3: "proj-other", f4: "project-1" },
     );
     const harness = await load();
 
     await send(harness, text);
 
     expect(block(harness)).toContain("Наблюдение только своё");
+    expect(block(harness)).toContain("Наблюдение из двух своих фактов");
+    expect(block(harness)).not.toContain("Наблюдение с неизвестным источником");
     expect(block(harness)).not.toContain("Наблюдение и своё, и чужое");
     expect(block(harness)).not.toContain("Наблюдение только чужое");
   });
@@ -293,6 +301,15 @@ describe("auto-recall and auto-retain thresholds are settings", () => {
     expect(block(harness)).toContain("Port-forward'ы погашены.");
   });
 
+  it("uses the floor for a note with no project from the settings", async () => {
+    reply([{ id: "n", text: "Ничья заметка 0.6", project: null, reranker: 0.6 }]);
+    const harness = await load({ minRerankerNoProject: 0.5 });
+
+    await send(harness, text);
+
+    expect(block(harness)).toContain("Ничья заметка 0.6");
+  });
+
   it("uses the short-query length from the settings", async () => {
     reply([]);
     const harness = await load({ shortQueryChars: 10 });
@@ -333,13 +350,47 @@ describe("auto-recall: a short message takes notes of its own project only", () 
     expect(shown).not.toContain("Ничья заметка 0.99");
   });
 
-  it("drops them for a long message too", async () => {
+  it("a long message also takes a note with no project that scores high, never one of another project", async () => {
     reply(notes);
     const harness = await load();
 
     await send(harness, "Помоги настроить резервное копирование базы Hindsight");
 
     expect(block(harness)).not.toContain("Чужая заметка 0.99");
-    expect(block(harness)).not.toContain("Ничья заметка 0.99");
+    expect(block(harness)).toContain("Ничья заметка 0.99");
+  });
+});
+
+describe("auto-recall: notes the thread itself produced are left out", () => {
+  const text = "Помоги настроить резервное копирование базы Hindsight";
+
+  it("drops a fact of this thread and keeps one of another thread of the project", async () => {
+    reply([
+      { id: "mine", text: "Заметка этого треда", reranker: 0.9, thread: "thread-1" },
+      { id: "sibling", text: "Заметка соседнего треда", reranker: 0.9, thread: "thread-2" },
+    ]);
+    const harness = await load();
+
+    await send(harness, text);
+
+    expect(block(harness)).toContain("Заметка соседнего треда");
+    expect(block(harness)).not.toContain("Заметка этого треда");
+  });
+
+  it("drops a summary built only from this thread, keeps one that also draws on another thread", async () => {
+    reply(
+      [
+        { id: "o-mine", text: "Сводка только этого треда", reranker: 0.9, sources: ["a", "b"] },
+        { id: "o-both", text: "Сводка двух тредов", reranker: 0.9, sources: ["a", "c"] },
+      ],
+      { a: "project-1", b: "project-1", c: "project-1" },
+      { a: "thread-1", b: "thread-1", c: "thread-2" },
+    );
+    const harness = await load();
+
+    await send(harness, text);
+
+    expect(block(harness)).toContain("Сводка двух тредов");
+    expect(block(harness)).not.toContain("Сводка только этого треда");
   });
 });

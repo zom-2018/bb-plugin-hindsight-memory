@@ -36,8 +36,8 @@ const STEER = "Ещё проверь права на каталог";
 const REPORT = "Отчёт: скачивание 180 Мбит/с, отдача 120 Мбит/с. " + "Причина всплесков задержки найдена в фоновых сканах. ".repeat(5).trimEnd();
 const savedContent = () => mock.requests[0].body.items[0].content as string;
 
-function startTurn(harness: FakePluginHarness, text = USER_TEXT) {
-  return runHook(harness, dispatchCtx({ thread: idleThread(), ...withText(text) }));
+function startTurn(harness: FakePluginHarness, text = USER_TEXT, thread = idleThread()) {
+  return runHook(harness, dispatchCtx({ thread, ...withText(text) }));
 }
 const row = (id: string, text: string, extra: Record<string, unknown> = {}) =>
   queuedUs(id, { content: [textBlock(text)], waitingOn: null, initiator: "user", ...extra } as never);
@@ -305,6 +305,42 @@ describe("auto-retain: a turn no user message started", () => {
     expect(mock.requests).toHaveLength(0);
     const line = harness.logEntries.map((e) => e.message).find((m) => m.startsWith("auto-retain: skipped"))!;
     expect(line).toMatch(/reason=short-follow-up/);
+  });
+});
+
+describe("auto-retain: a child thread keeps its answers, not the parent's brief", () => {
+  const child = () => idleThread({ parentThreadId: "thread-0" });
+
+  it("saves the answer without the brief", async () => {
+    retainOk();
+    const harness = await load();
+    await startTurn(harness, USER_TEXT, child());
+
+    await finishTurn(harness, REPORT, child());
+
+    expect(savedContent()).toBe(`Assistant: ${REPORT}`);
+  });
+
+  it("skips a short answer, such as a progress line", async () => {
+    retainOk();
+    const harness = await load();
+    await startTurn(harness, USER_TEXT, child());
+
+    await finishTurn(harness, "готово", child());
+
+    expect(mock.requests).toHaveLength(0);
+  });
+});
+
+describe("auto-retain: long answers", () => {
+  it("keeps the first 10000 characters of the answer", async () => {
+    retainOk();
+    const harness = await load();
+    await startTurn(harness);
+
+    await finishTurn(harness, "слово ".repeat(2400));
+
+    expect(savedContent()).toBe(`User: ${USER_TEXT}\n\nAssistant: ${"слово ".repeat(2400).trim().slice(0, 10000)}`);
   });
 });
 

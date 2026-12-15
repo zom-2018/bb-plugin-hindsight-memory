@@ -101,22 +101,37 @@ interface SourceResult {
   source_fact_ids?: readonly string[] | null;
 }
 
-function projectOf(metadata: unknown): string {
-  return metadata && typeof metadata === "object" ? clean((metadata as Record<string, unknown>).project_id) : "";
+function field(metadata: unknown, key: "project_id" | "thread_id"): string {
+  return metadata && typeof metadata === "object" ? clean((metadata as Record<string, unknown>)[key]) : "";
 }
 
-/** Auto-recall admits one verified project source. Consolidation can merge past and current claims. */
-export function belongsToProject(
+export type NoteScope = "thread" | "project" | "unscoped" | "foreign";
+
+/**
+ * Where a note stands for auto-recall, read from every raw fact behind it: a
+ * raw fact is its own source, an observation has the facts it was built from.
+ * `thread`: all of them came from this thread, which already holds them.
+ * `project`: all came from this project. `unscoped`: none names a project
+ * (wiki, imports, other clients). Anything else is `foreign`, and so is a
+ * note with a source fact the server did not return: it cannot be checked.
+ */
+export function noteScope(
   result: SourceResult,
   sourceFacts: Record<string, { metadata?: unknown }> | null | undefined,
   projectId: string | undefined,
-): boolean {
-  if (!projectId) return false;
-  const own = projectOf(result.metadata);
-  if (own && own !== projectId) return false;
+  threadId: string,
+): NoteScope {
+  if (!projectId) return "foreign";
+  const own = field(result.metadata, "project_id");
+  if (own && own !== projectId) return "foreign";
   const ids = result.source_fact_ids ?? [];
-  if (ids.length === 0) return own === projectId;
-  return ids.length === 1 && projectOf(sourceFacts?.[ids[0]]?.metadata) === projectId;
+  const facts = ids.length === 0 ? [result] : ids.map((id) => sourceFacts?.[id]);
+  if (facts.some((fact) => !fact)) return "foreign";
+  const projects = facts.map((fact) => field(fact?.metadata, "project_id"));
+  if (projects.every((p) => p === projectId)) {
+    return facts.every((fact) => field(fact?.metadata, "thread_id") === clean(threadId)) ? "thread" : "project";
+  }
+  return !own && projects.every((p) => p === "") ? "unscoped" : "foreign";
 }
 
 /**

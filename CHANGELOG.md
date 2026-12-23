@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The "started without memory" warning has a close button. Closing it hides the warning in that thread for good.
+
 ## 0.8.0
 
 - `autoReflect` waits up to 90 seconds to attach a project summary to the first message. Auto-recall runs alongside it when enabled. If neither supplies context, BB starts the thread with a warning. `autoReflectApiUrl` can route reflect to a separate Hindsight API.

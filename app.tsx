@@ -18,9 +18,28 @@ function StartupWarning({ threadId }: { threadId: string }) {
     return () => { mounted = false; };
   }, [sdk, threadId, connection]);
 
+  const dismiss = () => {
+    setMissing(false);
+    // Not saved: show it again, or it would silently return on the next open.
+    sdk.threads.updatePluginMetadata({ threadId, set: { startupMemoryMissing: false } }).catch(() => setMissing(true));
+  };
+
   return (
-    <div role="status" className={missing ? "border-b px-3 py-2 text-sm" : undefined}>
-      {missing ? "Hindsight не добавил память в первое сообщение. Тред запущен без неё." : null}
+    <div className={missing ? "flex items-center gap-2 border-b px-3 py-2 text-sm" : undefined}>
+      <span role="status" className="min-w-0 flex-1">
+        {missing ? "Hindsight не добавил память в первое сообщение. Тред запущен без неё." : null}
+      </span>
+      {missing ? (
+        <button
+          type="button"
+          aria-label="Закрыть предупреждение"
+          title="Закрыть"
+          className="shrink-0 cursor-pointer rounded px-2 text-base text-muted-foreground hover:text-foreground"
+          onClick={dismiss}
+        >
+          ×
+        </button>
+      ) : null}
     </div>
   );
 }

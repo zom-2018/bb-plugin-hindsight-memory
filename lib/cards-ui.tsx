@@ -87,28 +87,37 @@ function resultLabel({ write, status, items }: MemoryCard): string {
   return `${write ? "Сохранено" : "Получено"}: ${items.length}`;
 }
 
+/** Closed until clicked: the line says what happened and how much came back. */
 function CardView({ card }: { card: MemoryCard }) {
+  const [open, setOpen] = useState(false);
+  const failed = card.status === "failed" ? "text-destructive" : "text-muted-foreground";
   return (
-    <section aria-label={card.title} data-memory-card={card.write ? "write" : "read"} className="my-2 flex w-full flex-col gap-2 rounded-lg border bg-card px-3 py-2.5 text-sm text-foreground">
-      <header className="flex flex-wrap items-baseline gap-x-2">
-        <span className="font-medium">{card.title}</span>
-        {card.note ? <span className="text-xs text-muted-foreground">{card.note}</span> : null}
-        <time className="ml-auto text-xs text-muted-foreground" dateTime={new Date(card.at).toISOString()}>
+    <section aria-label={card.title} data-memory-card={card.write ? "write" : "read"} className="my-1.5 w-full rounded-lg border bg-card text-sm text-foreground">
+      <button type="button" aria-expanded={open} className="flex w-full cursor-pointer items-baseline gap-x-2 rounded-lg px-3 py-2 text-left" onClick={() => setOpen(!open)}>
+        <span aria-hidden className={`text-xs text-muted-foreground transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`}>›</span>
+        <span className="min-w-0 truncate font-medium">{card.title}</span>
+        <span role="status" className={`min-w-0 truncate text-xs ${failed}`}>{resultLabel(card)}</span>
+        <time className="ml-auto shrink-0 text-xs text-muted-foreground" dateTime={new Date(card.at).toISOString()}>
           {new Date(card.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
         </time>
-      </header>
-      <div>
-        <div className="text-xs text-muted-foreground">{card.write ? "Отправлено" : "Запрос"}</div>
-        <Clamped text={card.request} />
-      </div>
-      <div>
-        <div role="status" className={`text-xs ${card.status === "failed" ? "text-destructive" : "text-muted-foreground"}`}>{resultLabel(card)}</div>
-        {card.items.length > 0 ? (
-          <ul className="mt-1 flex list-disc flex-col gap-1.5 pl-4">
-            {card.items.map((text, i) => <li key={i}><Clamped text={text} /></li>)}
-          </ul>
-        ) : null}
-      </div>
+      </button>
+      {open ? (
+        <div className="flex flex-col gap-2 px-3 pb-2.5">
+          {card.note ? <div className="text-xs text-muted-foreground">{card.note}</div> : null}
+          <div>
+            <div className="text-xs text-muted-foreground">{card.write ? "Отправлено" : "Запрос"}</div>
+            <Clamped text={card.request} />
+          </div>
+          {card.items.length > 0 ? (
+            <div>
+              <div className="text-xs text-muted-foreground">{card.write ? "Сохранено" : "Получено"}</div>
+              <ul className="mt-1 flex list-disc flex-col gap-1.5 pl-4">
+                {card.items.map((text, i) => <li key={i}><Clamped text={text} /></li>)}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   );
 }

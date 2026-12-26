@@ -225,7 +225,7 @@ export default async function plugin(bb: BbPluginApi) {
             .slice(0, MAX_RESULTS)),
         (lines) => lines.join("\n") || "Нет результатов.",
         (lines) => ({ results: lines.length }),
-        { title: "Агент искал в памяти", request: args.query, items: (lines) => lines.map((l) => l.replace(/^- \[\w+\] /, "").replace(/ \(src: [^)]*\)$/, "")) },
+        { title: "Агент искал в памяти", request: args.query, items: (lines) => lines.map((l) => l.replace(/^- \[[^\]]*\] /, "").replace(/ \(src: [^)]*\)$/, "")) },
       );
     },
   });

@@ -68,7 +68,7 @@ describe("memory tool secret boundary", () => {
 describe("hindsight_recall", () => {
   it("POSTs the query to the bank recall endpoint with default budget and max_tokens (official client wire format)", async () => {
     mock.reply(() => ({
-      body: { results: [{ id: "1", text: "Список покупок: молоко", type: "world" }], trace: {} },
+      body: { results: [{ id: "1", text: "Список покупок: молоко", type: "world", mentioned_at: "2026-12-26T06:46:23.554104+00:00" }], trace: {} },
     }));
     const harness = await load({ apiUrl: mock.url, bankId: BANK });
 
@@ -79,7 +79,7 @@ describe("hindsight_recall", () => {
     expect(mock.requests[0].path).toBe(`/v1/default/banks/${BANK}/memories/recall`);
     expect(mock.requests[0].body).toEqual({ query: "список покупок", budget: "mid", max_tokens: 4096, include: { entities: null } });
     expect(isErrorResult(result)).toBe(false);
-    expect(textOf(result)).toContain("[world] Список покупок: молоко");
+    expect(textOf(result)).toContain("[world 2026-12-26 06:46] Список покупок: молоко");
   });
 
   it("sends types and tags when given", async () => {

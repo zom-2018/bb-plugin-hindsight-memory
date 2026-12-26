@@ -15,10 +15,15 @@ type Note = { id: string; text: string; reranker: number; project?: string; thre
 type Answer = { choice: string; confidence: number };
 
 /** The bank names its topics, the decision model picks one, recall returns the notes. */
-function serve(notes: Note[], answer: Answer | number, extra: Record<string, unknown> = {}) {
+function serve(notes: Note[], answer: Answer | number, extra: Record<string, unknown> = {}, useless: string[] | null = []) {
   mock.reply((r) => {
     if (r.path.endsWith("/config")) {
       return { body: { bank_id: BANK, overrides: {}, config: { entity_labels: [{ key: "topic", values: [{ value: "bb-plugins", description: "Плагины BB" }, { value: "miata", description: "Машина" }] }] } } };
+    }
+    if (r.path === "/v1/systemone" && !r.body.questions.topic) {
+      if (!useless) return { status: 500 };
+      const verdict = (q: any) => ({ type: "choice", choice: useless.some((u) => q.instructions.includes(u)) ? "no" : "helps", confidence: 0.9 });
+      return { body: { answers: Object.fromEntries(Object.entries(r.body.questions).map(([key, q]) => [key, verdict(q)])) } };
     }
     if (r.path === "/v1/systemone") return typeof answer === "number" ? { status: answer } : { body: { answers: { topic: { type: "choice", ...answer } } } };
     if (r.path.endsWith("/memories/recall")) {
@@ -57,6 +62,21 @@ describe("auto-recall by topic", () => {
     expect(block.indexOf("Чужая по теме")).toBeGreaterThan(0);
     expect(block.indexOf("Чужая по теме")).toBeLessThan(block.indexOf("Заметка проекта"));
     expect(block).not.toContain("Чужая не по теме");
+  });
+
+  it("leaves out notes the decision model finds useless for the message, whatever their score", async () => {
+    serve([{ id: "a", text: "По делу", reranker: 0.5 }, { id: "b", text: "Мимо", reranker: 0.99 }], { choice: "bb-plugins", confidence: 0.9 }, {}, ["Мимо"]);
+    const harness = await load();
+    await send(harness, MESSAGE);
+    expect(blocks(harness)[0]).toContain("По делу");
+    expect(blocks(harness)[0]).not.toContain("Мимо");
+  });
+
+  it("keeps every note when the decision model does not judge", async () => {
+    serve([{ id: "b", text: "Мимо", reranker: 0.99 }], { choice: "bb-plugins", confidence: 0.9 }, {}, null);
+    const harness = await load();
+    await send(harness, MESSAGE);
+    expect(blocks(harness)[0]).toContain("Мимо");
   });
 
   it("drops a weak note that only the topic search found, also from the own project", async () => {

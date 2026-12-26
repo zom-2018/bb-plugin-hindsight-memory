@@ -19,8 +19,21 @@ const MAX_TEXT_CHARS = 2000;
 // Measured on 45 hand-labelled messages: 21 of the 26 answers from 0.7 on were right, below that 12 of 19.
 const MIN_CONFIDENCE = 0.7;
 const OTHER = "other";
+// Measured on 401 hand-labelled pairs of a message and a note auto-recall gave with it: from 0.4 on,
+// 113 of the 158 useful notes stay and 99 of the 122 off-topic ones go. No reranker floor could tell them apart.
+const MIN_HELPS = 0.4;
+const MAX_JUDGED_CHARS = 900;
+const MAX_NOTE_CHARS = 600;
+const HELPS = "helps";
+const HELPS_CRITERIA = {
+  [HELPS]: "Заметка о том же конкретном предмете и даёт факт, решение или состояние, которое поможет выполнить просьбу",
+  no: "Заметка о другой задаче или предмете, либо из сообщения вообще не ясно, о чём оно",
+};
 const INSTRUCTIONS =
   "Это сообщение владельца его личному AI-ассистенту. О каком предмете оно? Выбери одну, самую подходящую тему. Если по тексту нельзя понять предмет, выбери other.";
+
+type Question = { type: "choice"; instructions: string; criteria: Record<string, string> };
+type Answer = { choice?: string; confidence?: number };
 
 type Tagged = { tags?: readonly string[] | null; source_fact_ids?: readonly string[] | null };
 
@@ -56,30 +69,52 @@ export class TopicModel {
     return topics;
   }
 
-  /** The topic, or null when the model is unsure, off or unavailable. Never throws. */
-  async ask(text: string): Promise<string | null> {
+  /** The model's answers, or null when it is off or unavailable. Never throws. */
+  private async decide(state: string, questions: () => Promise<Record<string, Question>>): Promise<Record<string, Answer> | null> {
     const url = this.url().trim().replace(/\/+$/, "");
     if (!url || this.breaker.isOpen()) return null;
     try {
-      const topics = await this.topics();
-      if (Object.keys(topics).length === 0) return null;
+      const asked = await questions();
+      if (Object.keys(asked).length === 0) return null;
       const response = await fetch(`${url}/v1/systemone`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          state: text.slice(0, MAX_TEXT_CHARS),
-          questions: { topic: { type: "choice", instructions: INSTRUCTIONS, criteria: { ...topics, [OTHER]: "Непонятно, о каком предмете речь" } } },
-        }),
+        body: JSON.stringify({ state, questions: asked }),
         signal: AbortSignal.timeout(ASK_TIMEOUT_MS),
       });
       if (!response.ok) throw new Error(`status ${response.status}`);
-      const body = (await response.json()) as { answers?: { topic?: { choice?: string; confidence?: number } } };
+      const body = (await response.json()) as { answers?: Record<string, Answer> };
       this.breaker.success();
-      const { choice, confidence = 0 } = body.answers?.topic ?? {};
-      return choice && choice !== OTHER && choice in topics && confidence >= MIN_CONFIDENCE ? choice : null;
+      return body.answers ?? null;
     } catch (err) {
-      if (this.breaker.failure()) this.log.warn(`topic model: down, searching without topics ${kv({ pause_ms: PAUSE_MS, ...errorFields(err) })}`);
+      if (this.breaker.failure()) this.log.warn(`topic model: down, searching without it ${kv({ pause_ms: PAUSE_MS, ...errorFields(err) })}`);
       return null;
     }
+  }
+
+  /** The topic, or null when the model is unsure, off or unavailable. */
+  async ask(text: string): Promise<string | null> {
+    let topics: Record<string, string> = {};
+    const answers = await this.decide(text.slice(0, MAX_TEXT_CHARS), async (): Promise<Record<string, Question>> => {
+      topics = await this.topics();
+      return Object.keys(topics).length === 0 ? {} : { topic: { type: "choice", instructions: INSTRUCTIONS, criteria: { ...topics, [OTHER]: "Непонятно, о каком предмете речь" } } };
+    });
+    const { choice, confidence = 0 } = answers?.topic ?? {};
+    return choice && choice !== OTHER && choice in topics && confidence >= MIN_CONFIDENCE ? choice : null;
+  }
+
+  /** The notes that help with the message. All of them when the model is off or unavailable. */
+  async helpful<T extends { text: string }>(title: string, message: string, notes: T[]): Promise<T[]> {
+    const state = `Тред: ${title}\nСообщение: ${message.slice(0, MAX_JUDGED_CHARS)}`;
+    const answers = await this.decide(state, async () => Object.fromEntries(notes.map((note, i) => [`n${i}`, {
+      type: "choice" as const,
+      instructions: `Поможет ли эта заметка из памяти ассистенту выполнить просьбу из сообщения?\nЗаметка: ${note.text.slice(0, MAX_NOTE_CHARS)}`,
+      criteria: HELPS_CRITERIA,
+    }])));
+    if (!answers) return notes;
+    return notes.filter((_, i) => {
+      const { choice, confidence = 0 } = answers[`n${i}`] ?? {};
+      return !choice || (choice === HELPS ? confidence : 1 - confidence) >= MIN_HELPS;
+    });
   }
 }

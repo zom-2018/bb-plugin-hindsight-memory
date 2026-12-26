@@ -89,7 +89,7 @@ and limited to letters, digits and `._:@/+-`.
 | `minReranker` | `0.3` | auto-recall: drop notes the reranker scored lower |
 | `minRerankerShortNote` | `0.5` | auto-recall: floor for an observation under 60 characters with no source text |
 | `minRerankerNoProject` | `0.7` | auto-recall: floor for a note that names no project (wiki, imports, other clients); above 1 keeps them out |
-| `topicApiUrl` | empty | System One decision model that names the topic of a message; empty: search without topics |
+| `topicApiUrl` | empty | System One decision model that names the topic of a message and leaves out notes that do not help with it; empty: search without it |
 | `minRerankerSameTopic` | `0.7` | auto-recall: floor for a note of another project on the message's topic, and for any note only the topic search found |
 | `activeRecall` | `false` | answer the Pi helper (see Topics and moments) |
 | `skipRetainPlugins` | empty | auto-retain: plugin ids, comma separated, whose threads are not saved |
@@ -207,7 +207,9 @@ with `tag: true`, so the server tags every new fact with `topic:<name>` and
 "other" or a failure leaves the search as it was. A sure topic ranks its notes
 higher and lets them in from other projects. When a thread starts on a topic or
 turns to it, a second search brings its `state`, `decision`, `preference` and
-`reference` notes. The kinds are profile, preference, decision, state, reference,
+`reference` notes. The same model then reads the message with each found note and
+leaves out the notes that do not help with it; if it fails, all of them stay. The
+card says how many were left out. The kinds are profile, preference, decision, state, reference,
 howto and lesson. A `howto` note is stored with the bank strategy `card`; define it
 as `{"retain_extraction_mode": "verbatim"}` to keep the card word for word.
 

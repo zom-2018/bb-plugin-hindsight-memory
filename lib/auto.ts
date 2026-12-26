@@ -46,6 +46,7 @@ const SHORT_NOTE_CHARS = 60;
 const NOTE_CONTEXT_CHARS = 200;
 const AUTO_RECALL_MAX_TOKENS = 1024;
 const AUTO_RECALL_MAX_RESULTS = 8;
+const MAX_JUDGED = 16;
 const SOURCE_FACTS_TOKENS = 2048;
 const MAX_USER_CHARS = 4000;
 const MAX_STEERS = 5;
@@ -523,12 +524,17 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     const dropped = found.length - all.length;
     const unseen = all.filter((r) => !shown.has(entry.threadId, noteKey(r)));
     const repeats = all.length - unseen.length;
-    const candidates = unseen.slice(0, AUTO_RECALL_MAX_RESULTS);
-    const card = { ...RECALL_CARD, request: query, note: topic ? `Тема: ${topic}` : "" };
+    const judged = unseen.slice(0, MAX_JUDGED);
+    const title = titles.get(entry.threadId) ?? "";
+    const helpful = (await deps.topics?.helpful(findSecretLike(title) ? "" : title, text, judged)) ?? judged;
+    const useless = judged.length - helpful.length;
+    const candidates = helpful.slice(0, AUTO_RECALL_MAX_RESULTS);
+    const note = [topic ? `Тема: ${topic}` : "", useless > 0 ? `Не по делу, агенту не отдано: ${useless}` : ""].filter(Boolean).join(". ");
+    const card = { ...RECALL_CARD, request: query, note };
     if (candidates.length === 0) {
-      void deps.cards.read(entry.threadId, "next-user", all.length > 0 ? { ...card, note: "Найденное уже есть в этом треде" } : card, head);
+      void deps.cards.read(entry.threadId, "next-user", all.length > 0 && useless === 0 ? { ...card, note: "Найденное уже есть в этом треде" } : card, head);
       const what = all.length === 0 ? "no memory found" : "no new memory";
-      bb.log.info(`auto-recall: ${what} ${kv({ ...who, ...(topic ? { topic } : {}), query_chars: query.length, results: all.length, dropped, repeats, wait_ms: waitMs, recall_ms: recallMs })}`);
+      bb.log.info(`auto-recall: ${what} ${kv({ ...who, ...(topic ? { topic } : {}), query_chars: query.length, results: all.length, dropped, ...(useless > 0 ? { useless } : {}), repeats, wait_ms: waitMs, recall_ms: recallMs })}`);
       return null;
     }
     const block = formatMemoryBlock(
@@ -552,7 +558,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       logAdded: (retries: number) => {
         void deps.cards.read(entry.threadId, "next-user", { ...card, items: candidates.slice(0, block.shown).map((r) => r.text) }, head);
         bb.log.info(
-          `auto-recall: memory added ${kv({ ...who, ...(topic ? { topic } : {}), ...(group > 1 ? { group } : {}), query_chars: query.length, results: block.shown, dropped, repeats, omitted: candidates.length - block.shown, block_chars: block.text.length, retries, wait_ms: waitMs, recall_ms: recallMs, total_ms: Date.now() - started })}`,
+          `auto-recall: memory added ${kv({ ...who, ...(topic ? { topic } : {}), ...(group > 1 ? { group } : {}), query_chars: query.length, results: block.shown, dropped, ...(useless > 0 ? { useless } : {}), repeats, omitted: candidates.length - block.shown, block_chars: block.text.length, retries, wait_ms: waitMs, recall_ms: recallMs, total_ms: Date.now() - started })}`,
         );
       },
     };

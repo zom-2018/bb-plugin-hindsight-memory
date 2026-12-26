@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.0
+
+- Auto-recall asks the decision model (`topicApiUrl`) whether each found note helps with the message, and leaves out those that do not. On 401 hand-labelled notes of a live fortnight 39% were useful and 31% off topic; the reranker score could not tell them apart. The model kept 113 of the 158 useful ones and dropped 99 of the 122 off-topic ones, in 0.23 s.
+- Every note carries the time it was saved, in auto-recall, in the tools and after a compaction. Before, "the server is down" and the later "the server is back" looked equally fresh.
+- Memory cards are closed until clicked.
+
 ## 0.10.0
 
 - Memory cards: every read from the bank and every write to it shows as a card in the thread, with what was asked and what came back, or what was sent and which facts were kept. Nothing of it reaches the model.
@@ -14,6 +20,9 @@
 - `hindsight_retain` refuses text with the value of a secret variable.
 - Pi helper (`pi/hindsight-moments.ts`, setting `activeRecall`): run cards before a tool's first run, notes after a failed run, lessons before a risky command, the thread's own decisions after a compaction.
 - `skipRetainPlugins`: turns of threads started by the listed plugins are not saved.
+
+## Unreleased
+
 - The "started without memory" warning has a close button. Closing it hides the warning in that thread for good.
 
 ## 0.8.0

@@ -84,8 +84,10 @@ export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: 
 
   /** What this thread settled before its context was cut: read by document, so no search and no model. */
   async function ownNotes(bankId: string, threadId: string): Promise<Note[]> {
-    const data = await withClient(conn(), (client, signal) => client.listMemories(bankId, { documentId: threadId, limit: 100, signal }));
-    return (data.items as Note[]).filter((n) => hasKind(n, ["state", "decision", "preference", "lesson", "howto"])).slice(0, MAX_THREAD_NOTES);
+    const pages = await withClient(conn(), (client, signal) =>
+      Promise.all([`state:${threadId}`, threadId].map((documentId) => client.listMemories(bankId, { documentId, limit: 100, signal }))));
+    const notes = pages.flatMap((page) => page.items as Note[]).filter((n) => hasKind(n, ["state", "decision", "preference", "lesson", "howto"]));
+    return [...new Map(notes.map((n) => [n.text, n])).values()].slice(0, MAX_THREAD_NOTES);
   }
 
   async function search(bankId: string, moment: "failed" | "risky", tool: string, query: string): Promise<Note[]> {

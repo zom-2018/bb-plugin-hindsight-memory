@@ -62,6 +62,7 @@ describe("moments of the Pi helper", () => {
     expect(text).toContain("Решено хранить");
     expect(text).not.toContain("Справка о размере");
     expect(mock.requests.some((r) => r.path.includes("document_id=thr_x"))).toBe(true);
+    expect(mock.requests.some((r) => decodeURIComponent(r.path).includes("document_id=state:thr_x"))).toBe(true);
   });
 
   it("stays silent when switched off, on a secret and when the server fails", async () => {

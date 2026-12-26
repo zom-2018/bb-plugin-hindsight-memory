@@ -35,6 +35,8 @@ const MAX_CONCURRENT_RECALLS = 6;
 const SLOT_WAIT_MS = 8000;
 // Notes of the message's topic rank as if the reranker scored them this much higher. A first guess, not measured.
 const TOPIC_BOOST = 0.15;
+// Some note is always the best of its search. With no decision model to judge it, its own score must reach this.
+const MIN_UNJUDGED = 0.3;
 // What the automations plugin puts before the prompt; it says nothing about the subject.
 const AUTOMATION_PREFIX = /^\[bb automation [^\]]*\]\s*/;
 const MIN_QUERY_CHARS = 8;
@@ -76,16 +78,18 @@ const GROUP_BLOCK_CHARS = 3600;
 const MIN_GROUP_ROW_CHARS = 1200;
 
 /**
- * Tunable floors, read on every call. The defaults were measured on a
- * live bank: noise scored 0.01-0.25 by the reranker, useful notes 0.3-1.0;
- * progress lines of follow-up turns were 59-218 chars, reports 465+.
+ * Tunable floors, read on every call. A note's reranker score counts as a share of the best score of
+ * its own search: rerankers put scores of different queries on different scales (Hindsight's docs say
+ * so), and bge-reranker-v2-m3 gives most useful notes under 0.2. Measured on 45 real messages with it:
+ * 7 useful of 29 notes given, against 1 of 5 with absolute floors.
+ * Progress lines of follow-up turns were 59-218 chars, reports 465+.
  */
 export interface Thresholds {
-  /** Reranker floor for a note. */
+  /** Floor for a note, as a share of the best score. */
   minReranker: number;
   /** Floor for a one-line observation with no source text to explain it. */
   minRerankerShortNote: number;
-  /** Floor for a note that names no project (wiki, imports, other clients). Above 1 keeps them out. Not measured: a first guess. */
+  /** Floor for a note that names no project (wiki, imports, other clients). Above 1 keeps them out. */
   minRerankerNoProject: number;
   /** Floor for a note outside the project when it is on the message's topic. */
   minRerankerSameTopic: number;
@@ -96,10 +100,10 @@ export interface Thresholds {
 }
 
 export const DEFAULT_THRESHOLDS: Thresholds = {
-  minReranker: 0.3,
-  minRerankerShortNote: 0.5,
-  minRerankerNoProject: 0.7,
-  minRerankerSameTopic: 0.7, // 80 real messages: at 0.5 about 1 of the 7 added notes was useful
+  minReranker: 0.2,
+  minRerankerShortNote: 0.5, // a guess, too few such notes to measure
+  minRerankerNoProject: 0.5,
+  minRerankerSameTopic: 0.7, // a guess, few notes carry a topic yet
   shortQueryChars: 40,
   minFollowUpChars: 240,
 };
@@ -415,10 +419,13 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
   /** The plain search with the topic's notes added to it. Only the plain one may fail the recall. */
   async function recallBoth(bankId: string, threadId: string, text: string, query: string) {
     const [plain, { topic, data }] = await Promise.all([recallOnce(bankId, query), recallTopic(bankId, threadId, text, query)]);
-    if (!data) return { topic, data: plain };
     const seen = new Set((plain.results ?? []).map((r) => r.id));
-    const results = [...(plain.results ?? []), ...(data.results ?? []).filter((r) => !seen.has(r.id) && (r.scores?.reranker ?? 0) >= deps.cfg().minRerankerSameTopic)];
-    return { topic, data: { ...plain, results, source_facts: { ...data.source_facts, ...plain.source_facts } } };
+    const extra = (data?.results ?? []).filter((r) => !seen.has(r.id));
+    // Both searches ask the same question, so their scores share one scale.
+    const best = Math.max(0, ...[...(plain.results ?? []), ...extra].map((r) => r.scores?.reranker ?? 0)) || 1;
+    const share = <R extends (typeof extra)[number]>(r: R): R => (r.scores?.reranker == null ? r : { ...r, scores: { ...r.scores, reranker: r.scores.reranker / best } });
+    const results = [...(plain.results ?? []).map(share), ...extra.map(share).filter((r) => (r.scores?.reranker ?? 0) >= deps.cfg().minRerankerSameTopic)];
+    return { topic, best, data: { ...plain, results, source_facts: { ...data?.source_facts, ...plain.source_facts } } };
   }
 
   function queryFor(threadId: string, text: string): string {
@@ -492,6 +499,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     }
     let data: Awaited<ReturnType<typeof recallOnce>>;
     let topic: string | null;
+    let best: number;
     let recallMs: number;
     const { bankId, showSources } = deps.cfg();
     try {
@@ -507,7 +515,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       }
       const recallStarted = Date.now();
       try {
-        ({ topic, data } = await recallBoth(bankId, entry.threadId, text, query));
+        ({ topic, best, data } = await recallBoth(bankId, entry.threadId, text, query));
       } catch (err) {
         if (!isServerDown(err)) {
           if (breaker.success()) bb.log.info("auto-recall: server back");
@@ -531,7 +539,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     const repeats = all.length - unseen.length;
     const judged = unseen.slice(0, MAX_JUDGED);
     const title = titles.get(entry.threadId) ?? "";
-    const helpful = (await deps.topics?.helpful(findSecretLike(title) ? "" : title, text, judged)) ?? judged;
+    const helpful = (await deps.topics?.helpful(findSecretLike(title) ? "" : title, text, judged)) ?? judged.filter((r) => (r.scores?.reranker ?? 1) * best >= MIN_UNJUDGED);
     const useless = judged.length - helpful.length;
     const candidates = helpful.slice(0, AUTO_RECALL_MAX_RESULTS);
     const note = [topic ? `Тема: ${topic}` : "", useless > 0 ? `Не по делу, агенту не отдано: ${useless}` : ""].filter(Boolean).join(". ");

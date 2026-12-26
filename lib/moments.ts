@@ -18,9 +18,10 @@ const MAX_NOTES = 3;
 const MAX_JUDGED = 12;
 const MAX_THREAD_NOTES = 12;
 const MAX_BLOCK_CHARS = 2000;
-const MIN_TYPED = 0.4;
-// A note with no kind (everything saved before 26 Dec 2026) must name the tool and score high.
-const MIN_UNTYPED = 0.7;
+// The score a note needs while the decision model is away.
+const MIN_UNJUDGED = 0.4;
+// A note with no kind (everything saved before 26 Dec 2026) must name the tool and score at least this share of the best.
+const MIN_UNTYPED = 0.5;
 
 /** Failures of these are ordinary work, not a wrong way to run a tool. */
 const ORDINARY = [
@@ -111,11 +112,12 @@ export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: 
         client.recall(bankId, query.slice(0, 500), { budget: "low", maxTokens: 4096, includeEntities: false, ...filter, signal }))));
     const results = [...new Map(pages.flatMap((page) => page.results ?? []).map((n) => [n.id, n])).values()];
     const names = (text: string) => tool !== "" && text.toLowerCase().includes(tool.toLowerCase());
-    const byName = (n: (typeof results)[number]) => moment === "failed" && (n.scores?.reranker ?? 0) >= MIN_UNTYPED && names(n.text);
+    const best = Math.max(0, ...results.map((n) => n.scores?.reranker ?? 0));
+    const byName = (n: (typeof results)[number]) => moment === "failed" && (n.scores?.reranker ?? 0) >= MIN_UNTYPED * best && names(n.text);
     const found = results.filter((n) => hasKind(n, kinds) || byName(n)).slice(0, MAX_JUDGED);
     // The reranker gave the one lesson about an rsync that wiped a disk 0.1 for an rsync command, so its score decides
     // only while the decision model is away.
-    const helpful = (await deps.topics.helpful(TITLES[moment], query, found)) ?? found.filter((n) => byName(n) || (n.scores?.reranker ?? 0) >= MIN_TYPED);
+    const helpful = (await deps.topics.helpful(TITLES[moment], query, found)) ?? found.filter((n) => (n.scores?.reranker ?? 0) >= MIN_UNJUDGED);
     return helpful.slice(0, MAX_NOTES);
   }
 

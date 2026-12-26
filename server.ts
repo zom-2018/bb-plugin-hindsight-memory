@@ -82,22 +82,22 @@ export default async function plugin(bb: BbPluginApi) {
     },
     minReranker: {
       type: "number",
-      label: "Auto-recall: lowest reranker score for a note (0-1)",
+      label: "Auto-recall: lowest score for a note, as a share of the best score of the same search (0-1)",
       default: DEFAULT_THRESHOLDS.minReranker,
     },
     minRerankerShortNote: {
       type: "number",
-      label: "Auto-recall: lowest score for a one-line observation with no source text (0-1)",
+      label: "Auto-recall: the same for a one-line observation with no source text (0-1)",
       default: DEFAULT_THRESHOLDS.minRerankerShortNote,
     },
     minRerankerNoProject: {
       type: "number",
-      label: "Auto-recall: lowest score for a note with no project, such as wiki or imports (0-1; above 1 keeps them out)",
+      label: "Auto-recall: the same for a note with no project, such as wiki or imports (0-1; above 1 keeps them out)",
       default: DEFAULT_THRESHOLDS.minRerankerNoProject,
     },
     minRerankerSameTopic: {
       type: "number",
-      label: "Auto-recall: lowest score for a note of another project on the message's topic (0-1)",
+      label: "Auto-recall: the same for a note of another project on the message's topic (0-1)",
       default: DEFAULT_THRESHOLDS.minRerankerSameTopic,
     },
     topicApiUrl: {

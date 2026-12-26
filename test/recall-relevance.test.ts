@@ -151,7 +151,7 @@ describe("auto-recall: short messages get the thread's context", () => {
 describe("auto-recall: relevance floor and project", () => {
   const text = "Помоги настроить резервное копирование базы Hindsight";
 
-  it("drops notes the reranker scored below 0.3", async () => {
+  it("drops notes scored far below the best note of the same search", async () => {
     reply([
       { id: "a", text: "Дампы лежат в /opt/hindsight/backups", reranker: 0.9 },
       { id: "b", text: "Merge остановлен.", reranker: 0.12 },
@@ -164,6 +164,15 @@ describe("auto-recall: relevance floor and project", () => {
     expect(block(harness)).not.toContain("Merge остановлен.");
   });
 
+  it("without a decision model drops even the best note when its own score is low", async () => {
+    reply([{ id: "a", text: "Merge остановлен.", reranker: 0.12 }]);
+    const harness = await load();
+
+    await send(harness, text);
+
+    expect(block(harness)).toBeNull();
+  });
+
   it("keeps a note that has no reranker score", async () => {
     reply([{ id: "a", text: "Заметка без оценки" }]);
     const harness = await load();
@@ -173,12 +182,12 @@ describe("auto-recall: relevance floor and project", () => {
     expect(block(harness)).toContain("Заметка без оценки");
   });
 
-  it("never admits a foreign note based on score, nor an unscoped one below 0.7", async () => {
+  it("never admits a foreign note based on score, nor an unscoped one below half of the best", async () => {
     reply([
       { id: "same", text: "Своя заметка 0.4", reranker: 0.4, project: "project-1" },
       { id: "weak", text: "Чужая заметка 0.4", reranker: 0.4, project: "proj-other" },
       { id: "strong", text: "Чужая заметка 0.7", reranker: 0.7, project: "proj-other" },
-      { id: "nobody", text: "Ничья заметка 0.4", project: null, reranker: 0.4 },
+      { id: "nobody", text: "Ничья заметка 0.3", project: null, reranker: 0.3 },
     ]);
     const harness = await load();
 
@@ -187,7 +196,7 @@ describe("auto-recall: relevance floor and project", () => {
     const shown = block(harness)!;
     expect(shown).toContain("Своя заметка 0.4");
     expect(shown).not.toContain("Чужая заметка 0.7");
-    expect(shown).not.toContain("Ничья заметка 0.4");
+    expect(shown).not.toContain("Ничья заметка 0.3");
     expect(shown).not.toContain("Чужая заметка 0.4");
   });
 
@@ -220,8 +229,8 @@ describe("auto-recall: relevance floor and project", () => {
     await send(harness, text);
 
     expect(block(harness)).toBeNull();
-    const line = harness.logEntries.map((e) => e.message).find((m) => m.startsWith("auto-recall: no memory found"))!;
-    expect(line).toMatch(/dropped=1/);
+    const line = harness.logEntries.map((e) => e.message).find((m) => m.startsWith("auto-recall: no new memory"))!;
+    expect(line).toMatch(/useless=1/);
   });
 });
 
@@ -257,10 +266,10 @@ describe("auto-recall: a one-line observation gets its context", () => {
     expect(block(harness)).toContain(`- [observation] ${long}\n`);
   });
 
-  it("asks a short observation with no source text for a score of 0.5", async () => {
+  it("asks a short observation with no source text for half of the best score", async () => {
     replyWith(
       [
-        { id: "o1", text: "Port-forward'ы погашены.", type: "observation", metadata: { project_id: "project-1" }, scores: { final: 0.4, reranker: 0.4 } },
+        { id: "o1", text: "Port-forward'ы погашены.", type: "observation", metadata: { project_id: "project-1" }, scores: { final: 0.25, reranker: 0.25 } },
         { id: "o2", text: "Бэкап делает pg_dump.", type: "observation", metadata: { project_id: "project-1" }, scores: { final: 0.55, reranker: 0.55 } },
       ],
       {},
@@ -279,13 +288,17 @@ describe("auto-recall and auto-retain thresholds are settings", () => {
   const text = "Помоги настроить резервное копирование базы Hindsight";
 
   it("applies a new reranker floor at once, without a reload", async () => {
-    reply([{ id: "a", text: "Дампы лежат в /opt/hindsight/backups", reranker: 0.4 }]);
+    reply([
+      { id: "a", text: "Дампы лежат в /opt/hindsight/backups", reranker: 0.9 },
+      { id: "b", text: "Merge остановлен.", reranker: 0.4 },
+    ]);
     const harness = await load();
-    await harness.setSettings({ minReranker: 0.45 });
+    await harness.setSettings({ minReranker: 0.5 });
 
     await send(harness, text);
 
-    expect(block(harness)).toBeNull();
+    expect(block(harness)).toContain("Дампы лежат");
+    expect(block(harness)).not.toContain("Merge остановлен.");
   });
 
   it("uses the floor for a bare one-line observation from the settings", async () => {

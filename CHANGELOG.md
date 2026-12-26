@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.0
+
+- Auto-recall floors are a share of the best score of the same search, no longer absolute scores: Hindsight's docs say scores of different queries are not comparable, and another reranker has another scale. The settings keep their names; `minReranker` is now 0.2 and `minRerankerNoProject` 0.5. On 45 real messages with bge-reranker-v2-m3 the agent gets 29 notes, 7 of them useful, where the old floors let through 5 with 1 useful.
+- Without a decision model a note also needs a score of 0.3 of its own, because some note is always the best of its search.
+- Notes with no kind after a failed run need half of the best score instead of 0.7.
+
 ## 0.12.0
 
 - Auto-retain keeps the real answer when a background task reports before the turn is over. The report joins the turn, and bb then hands out the agent's remark on it ("a late notice, nothing changes") as the last text; the answer before it was never saved. Now both are.

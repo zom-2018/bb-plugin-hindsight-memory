@@ -86,11 +86,11 @@ and limited to letters, digits and `._:@/+-`.
 | `autoReflectApiUrl` | empty | Hindsight API for auto-reflect only; empty: `apiUrl` |
 | `autoRetain` | `false` | save each finished turn to the bank (see below) |
 | `showSources` | `false` | label each recalled note with its source (see Provenance); applies to the tool and auto-recall |
-| `minReranker` | `0.3` | auto-recall: drop notes the reranker scored lower |
-| `minRerankerShortNote` | `0.5` | auto-recall: floor for an observation under 60 characters with no source text |
-| `minRerankerNoProject` | `0.7` | auto-recall: floor for a note that names no project (wiki, imports, other clients); above 1 keeps them out |
+| `minReranker` | `0.2` | auto-recall: drop notes whose reranker score is a smaller share of the best score of the same search |
+| `minRerankerShortNote` | `0.5` | auto-recall: the same floor for an observation under 60 characters with no source text |
+| `minRerankerNoProject` | `0.5` | auto-recall: the same floor for a note that names no project (wiki, imports, other clients); above 1 keeps them out |
 | `topicApiUrl` | empty | System One decision model that names the topic of a message and leaves out notes that do not help with it; empty: search without it |
-| `minRerankerSameTopic` | `0.7` | auto-recall: floor for a note of another project on the message's topic, and for any note only the topic search found |
+| `minRerankerSameTopic` | `0.7` | auto-recall: the same floor for a note of another project on the message's topic, and for any note only the topic search found |
 | `activeRecall` | `false` | answer the Pi helper (see Topics and moments) |
 | `skipRetainPlugins` | empty | auto-retain: plugin ids, comma separated, whose threads are not saved |
 | `shortQueryChars` | `40` | auto-recall: a shorter message is searched with the thread title and the end of the last answer |
@@ -110,8 +110,8 @@ shows as a queued card meanwhile. Steers, agent and system messages, and
 "Send now" are not enriched. Auto-recall keeps a note when every raw fact
 behind it comes from the current BB project. A note whose facts all come from
 the thread itself is left out: the thread already holds it. A note that names
-no project (wiki, imports, other clients) needs a reranker score of
-`minRerankerNoProject`, and a message shorter than `shortQueryChars` gets
+no project (wiki, imports, other clients) needs a share of the best
+score of at least `minRerankerNoProject`, and a message shorter than `shortQueryChars` gets
 none of those. Notes of another project
 come only when they are on the message's topic (see Topics and moments). An observation built from
 several facts can conflate decisions from different dates. Use the manual

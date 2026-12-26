@@ -72,6 +72,15 @@ describe("auto-recall by topic", () => {
     expect(blocks(harness)[0]).not.toContain("Мимо");
   });
 
+  it("lets the decision model keep a note when every score of the search is low", async () => {
+    serve([{ id: "a", text: "По делу", reranker: 0.02 }, { id: "b", text: "Мимо", reranker: 0.018 }, { id: "c", text: "Далеко", reranker: 0.001 }], { choice: "bb-plugins", confidence: 0.9 }, {}, ["Мимо"]);
+    const harness = await load();
+    await send(harness, MESSAGE);
+    expect(blocks(harness)[0]).toContain("По делу");
+    expect(blocks(harness)[0]).not.toContain("Мимо");
+    expect(blocks(harness)[0]).not.toContain("Далеко");
+  });
+
   it("keeps every note when the decision model does not judge", async () => {
     serve([{ id: "b", text: "Мимо", reranker: 0.99 }], { choice: "bb-plugins", confidence: 0.9 }, {}, null);
     const harness = await load();
@@ -80,7 +89,7 @@ describe("auto-recall by topic", () => {
   });
 
   it("drops a weak note that only the topic search found, also from the own project", async () => {
-    serve([{ id: "w", text: "Слабая по теме", reranker: 0.5, tags: ["topic:bb-plugins", "kind:state"], focused: true }], { choice: "bb-plugins", confidence: 0.9 });
+    serve([{ id: "x", text: "Чужая не по теме", reranker: 0.99, project: "proj-other" }, { id: "w", text: "Слабая по теме", reranker: 0.5, tags: ["topic:bb-plugins", "kind:state"], focused: true }], { choice: "bb-plugins", confidence: 0.9 });
     const harness = await load();
     await send(harness, MESSAGE);
     expect(blocks(harness)).toEqual([]);

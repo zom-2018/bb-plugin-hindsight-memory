@@ -131,8 +131,9 @@ export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: 
       const who = { thread: threadId, moment };
       const card = { title: TITLES[moment], request: query || tool || "Решения и состояние этого треда" };
       if (moment === "card") {
-        const texts = (await cards().catch(() => [])).filter((c) => c.tool === tool).map((c) => c.text);
-        await deps.cards.read(threadId, "here", { ...card, items: texts });
+        const all = (await cards().catch(() => [])).filter((c) => c.tool === tool);
+        const here = all.filter((c) => c.machine === deps.machine(threadId)); // the same choice as in the helper
+        await deps.cards.read(threadId, "here", { ...card, items: (here.length > 0 ? here : all).map((c) => c.text) });
         return { text: null };
       }
       try {

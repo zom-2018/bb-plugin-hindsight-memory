@@ -59,6 +59,13 @@ describe("auto-recall by topic", () => {
     expect(block).not.toContain("Чужая не по теме");
   });
 
+  it("drops a weak note that only the topic search found, also from the own project", async () => {
+    serve([{ id: "w", text: "Слабая по теме", reranker: 0.5, tags: ["topic:bb-plugins", "kind:state"], focused: true }], { choice: "bb-plugins", confidence: 0.9 });
+    const harness = await load();
+    await send(harness, MESSAGE);
+    expect(blocks(harness)).toEqual([]);
+  });
+
   it("never repeats the thread's own notes, even when they look like another project's", async () => {
     serve([{ id: "own", text: "Своя заметка", reranker: 0.9, project: "proj-other", thread: "thread-1", tags: ["topic:bb-plugins"] }], { choice: "bb-plugins", confidence: 0.9 });
     const harness = await load();

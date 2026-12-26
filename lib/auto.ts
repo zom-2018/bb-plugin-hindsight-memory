@@ -406,7 +406,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     const [plain, { topic, data }] = await Promise.all([recallOnce(bankId, query), recallTopic(bankId, threadId, text, query)]);
     if (!data) return { topic, data: plain };
     const seen = new Set((plain.results ?? []).map((r) => r.id));
-    const results = [...(plain.results ?? []), ...(data.results ?? []).filter((r) => !seen.has(r.id))];
+    const results = [...(plain.results ?? []), ...(data.results ?? []).filter((r) => !seen.has(r.id) && (r.scores?.reranker ?? 0) >= deps.cfg().minRerankerSameTopic)];
     return { topic, data: { ...plain, results, source_facts: { ...data.source_facts, ...plain.source_facts } } };
   }
 

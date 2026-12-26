@@ -51,6 +51,17 @@ describe("moments of the Pi helper", () => {
     const { text } = await harness.behavior.callRpc("recallMoment", { threadId: "t", moment: "risky", tool: "rsync", query: "rsync -a --delete" }) as any;
     expect(text).toContain("стёр файлы");
     expect(text).not.toContain("копирует");
+    expect(mock.requests.find((r) => r.path.includes("/recall"))?.body.tag_groups).toEqual([{ tags: ["kind:lesson", "kind:preference"], match: "any_strict" }]);
+  });
+
+  it("keeps a lesson the reranker scored low when the decision model says it helps", async () => {
+    mock.reply((r) => r.path.endsWith("/v1/systemone")
+      ? { body: { answers: { n0: { choice: "helps", confidence: 0.65 }, n1: { choice: "no", confidence: 0.9 } } } }
+      : { body: { trace: {}, results: ["rsync стёр диск", "чужое правило"].map((text, i) => ({ id: `n${i}`, type: "world", text, scores: { reranker: 0.1 }, tags: ["kind:lesson"] })) } });
+    const harness = await load({ topicApiUrl: mock.url });
+    const { text } = await harness.behavior.callRpc("recallMoment", { threadId: "t", moment: "risky", tool: "rsync", query: "rsync -a /src/ host:/dst" }) as any;
+    expect(text).toContain("rsync стёр диск");
+    expect(text).not.toContain("чужое правило");
   });
 
   it("after compaction lists the thread's own decisions and state without a search", async () => {

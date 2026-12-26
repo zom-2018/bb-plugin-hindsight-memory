@@ -44,15 +44,20 @@ const CONTEXT_ANSWER_CHARS = 300;
 // its longest source fact; without one it must score clearly higher.
 const SHORT_NOTE_CHARS = 60;
 const NOTE_CONTEXT_CHARS = 200;
-const AUTO_RECALL_MAX_TOKENS = 1024;
+// max_tokens cuts the ranked list before our own filters see it, and those drop most of it (other projects,
+// this very thread). At 1024 nearly half of the notes that would have passed never came back. The block has its own limit.
+const AUTO_RECALL_MAX_TOKENS = 8000;
 const AUTO_RECALL_MAX_RESULTS = 8;
 const MAX_JUDGED = 16;
-const SOURCE_FACTS_TOKENS = 2048;
+// A note whose source facts did not fit counts as foreign and is dropped.
+const SOURCE_FACTS_TOKENS = 16_000;
 const MAX_USER_CHARS = 4000;
 const MAX_STEERS = 5;
 const MAX_STEER_CHARS = 1500;
 // One retain chunk of the server (HINDSIGHT_API_RETAIN_CHUNK_SIZE); at 6000, 63 reports a week lost their end.
 const MAX_ASSISTANT_CHARS = 10_000;
+const BACKGROUND_NOTE = "<background-task-notification>";
+const MAX_TURN_PAGES = 5;
 const MAX_TRACKED = 1000;
 const MAX_UPDATE_RETRIES = 1;
 // Two failed recalls in a row (no answer, timeout or 5xx) and messages go on
@@ -382,7 +387,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     const conn = { ...deps.conn(), timeoutMs: AUTO_RECALL_TIMEOUT_MS };
     return withClient(conn, (client, signal) =>
       client.recall(bankId, query, {
-        budget: "low",
+        budget: "mid",
         maxTokens: AUTO_RECALL_MAX_TOKENS,
         includeSourceFacts: true,
         maxSourceFactsTokens: SOURCE_FACTS_TOKENS,
@@ -668,13 +673,53 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     if (!turns.has(thread.id)) beginTurn(thread.id);
   });
 
+  /**
+   * The answers that end the last turn, oldest first. A background task that
+   * reports before the turn is over joins that turn, and the agent's remark on
+   * it becomes the "last assistant text" bb hands out: the real answer is the
+   * message before the report.
+   */
+  async function finalAnswers(threadId: string, lastText: string): Promise<string[]> {
+    const answers = [lastText];
+    let past = false; // the last text itself was read
+    let wanted = false; // a report was read, the answer before it is next
+    let beforeSeq: number | undefined;
+    try {
+      for (let page = 0; page < MAX_TURN_PAGES; page++) {
+        const events = await bb.sdk.threads.events.list({ threadId, order: "desc", limit: "100", types: ["item/completed", "turn/started"], ...(beforeSeq === undefined ? {} : { beforeSeq: String(beforeSeq) }) });
+        for (const event of events) {
+          if (event.type === "turn/started") return answers;
+          if (event.type !== "item/completed") continue;
+          const item = event.data.item;
+          if (item.type === "agentMessage" && item.text.trim()) {
+            if (wanted) answers.unshift(item.text.trim());
+            past = true;
+            wanted = false;
+          } else if (item.type === "userMessage" && past && !wanted) {
+            if (!item.content.some((c) => c.type === "text" && c.text.trimStart().startsWith(BACKGROUND_NOTE))) return answers;
+            wanted = true;
+          }
+        }
+        if (events.length < 100) return answers;
+        beforeSeq = events[events.length - 1].seq;
+      }
+    } catch (err) {
+      bb.log.debug(`auto-retain: no events ${kv({ thread: threadId, ...errorFields(err) })}`);
+    }
+    return answers;
+  }
+
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
-    if (lastAssistantText?.trim()) track(lastAnswers, thread.id, lastAssistantText.trim());
     if (thread.title) track(titles, thread.id, thread.title);
-    if (!deps.cfg().autoRetain) return;
     const turn = turns.get(thread.id);
     turns.delete(thread.id);
-    const answer = lastAssistantText?.trim();
+    const lastText = lastAssistantText?.trim();
+    if (lastText) track(lastAnswers, thread.id, lastText);
+    const answers = lastText ? await finalAnswers(thread.id, lastText) : [];
+    // The longest one is the answer the next short message is about. A newer turn may have ended meanwhile.
+    if (answers.length > 1 && lastAnswers.get(thread.id) === lastText) track(lastAnswers, thread.id, answers.reduce((a, b) => (b.length > a.length ? b : a)));
+    if (!deps.cfg().autoRetain) return;
+    const answer = answers.map((a) => a.slice(0, Math.floor(MAX_ASSISTANT_CHARS / answers.length))).join("\n\n");
     const who = { thread: thread.id };
     if (!turn) {
       bb.log.debug(`auto-retain: no pending turn ${kv(who)}`);
@@ -697,13 +742,12 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     }
     const userPart = turn.opening.join("\n\n").slice(0, MAX_USER_CHARS);
     const steers = turn.steers.slice(0, MAX_STEERS).map((s) => s.slice(0, MAX_STEER_CHARS));
-    const answerPart = answer.slice(0, MAX_ASSISTANT_CHARS);
     const content = [
       ...(followUp ? [] : [`User: ${userPart}`]),
       ...steers.map((s) => `User (steer): ${s}`),
-      `Assistant: ${answerPart}`,
+      `Assistant: ${answer}`,
     ].join("\n\n");
-    const leak = findSecretLike([...turn.opening, ...turn.steers, answer].join("\n"));
+    const leak = findSecretLike([...turn.opening, ...turn.steers, ...answers].join("\n"));
     if (leak) {
       bb.log.warn(`auto-retain: skipped ${kv({ ...who, reason: "secret", kind: leak })}`);
       return;
@@ -734,7 +778,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
         }),
       ));
       bb.log.info(
-        `auto-retain: saved ${kv({ ...who, harness: thread.providerId, ...(followUp ? { follow_up: true } : {}), chars: content.length, user_chars: userPart.length, steers: steers.length, answer_chars: answerPart.length, ms: Date.now() - started })}`,
+        `auto-retain: saved ${kv({ ...who, harness: thread.providerId, ...(followUp ? { follow_up: true } : {}), chars: content.length, user_chars: userPart.length, steers: steers.length, answer_chars: answer.length, ...(answers.length > 1 ? { answers: answers.length } : {}), ms: Date.now() - started })}`,
       );
     } catch (err) {
       bb.log.warn(`auto-retain: failed ${kv({ ...who, ms: Date.now() - started, ...errorFields(err) })}`);

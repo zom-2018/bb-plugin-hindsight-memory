@@ -20,7 +20,7 @@ import { findSecretLike, hasEnvValue } from "./lib/secret-guard";
 import { KINDS, TopicModel } from "./lib/topics";
 
 const MAX_RESULTS = 20;
-const SOURCE_FACTS_TOKENS = 2048;
+const SOURCE_FACTS_TOKENS = 16_000;
 // Reflect runs an LLM over the bank: on a live server three answers took
 // 62 s, over 180 s and over 180 s, so a 60 s timeout cut them all off. Node's fetch gives up waiting for
 // response headers at 300 s itself, so the limit stays just below that and

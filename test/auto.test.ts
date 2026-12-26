@@ -98,7 +98,7 @@ describe("auto-recall on a queued row", () => {
 
     expect(mock.requests).toHaveLength(1);
     expect(mock.requests[0].path).toBe(`/v1/default/banks/${BANK}/memories/recall`);
-    expect(mock.requests[0].body).toMatchObject({ query: USER_TEXT, budget: "low", max_tokens: 1024 });
+    expect(mock.requests[0].body).toMatchObject({ query: USER_TEXT, budget: "mid", max_tokens: 8000 });
     expect(mock.requests[0].body.include.entities).toBeNull();
     const [args] = harness.sdk.callsTo("threads.queuedMessages.update")[0] as [any];
     expect(args).toMatchObject({ threadId: "thread-1", queuedMessageId: "q1", expectedUpdatedAt: 7 });

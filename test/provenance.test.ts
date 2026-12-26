@@ -430,7 +430,7 @@ describe("auto-recall with showSources", () => {
 
     await harness.emitThreadEvent("message.queued", { entry: queuedUs() });
 
-    expect(mock.requests[0].body.include.source_facts).toEqual({ max_tokens: 2048 });
+    expect(mock.requests[0].body.include.source_facts).toEqual({ max_tokens: 16_000 });
     const [args] = harness.sdk.callsTo("threads.queuedMessages.update")[0] as [any];
     expect(args.input[1].text).not.toContain("src:");
   });

@@ -103,15 +103,15 @@ export class TopicModel {
     return choice && choice !== OTHER && choice in topics && confidence >= MIN_CONFIDENCE ? choice : null;
   }
 
-  /** The notes that help with the message. All of them when the model is off or unavailable. */
-  async helpful<T extends { text: string }>(title: string, message: string, notes: T[]): Promise<T[]> {
+  /** The notes that help with the message. Null when the model is off or unavailable. */
+  async helpful<T extends { text: string }>(title: string, message: string, notes: T[]): Promise<T[] | null> {
     const state = `Тред: ${title}\nСообщение: ${message.slice(0, MAX_JUDGED_CHARS)}`;
     const answers = await this.decide(state, async () => Object.fromEntries(notes.map((note, i) => [`n${i}`, {
       type: "choice" as const,
       instructions: `Поможет ли эта заметка из памяти ассистенту выполнить просьбу из сообщения?\nЗаметка: ${note.text.slice(0, MAX_NOTE_CHARS)}`,
       criteria: HELPS_CRITERIA,
     }])));
-    if (!answers) return notes;
+    if (!answers) return null;
     return notes.filter((_, i) => {
       const { choice, confidence = 0 } = answers[`n${i}`] ?? {};
       return !choice || (choice === HELPS ? confidence : 1 - confidence) >= MIN_HELPS;

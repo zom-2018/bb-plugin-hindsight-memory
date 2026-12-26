@@ -103,16 +103,20 @@ export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: 
   }
 
   async function search(bankId: string, moment: "failed" | "risky", tool: string, query: string): Promise<Note[]> {
-    const data = await withClient(conn(), (client, signal) =>
-      client.recall(bankId, query.slice(0, 500), { budget: "low", maxTokens: 1024, includeEntities: false, signal }));
     const kinds = moment === "failed" ? ["howto", "lesson"] : ["lesson", "preference"];
+    // The server filters by kind: among the few dozen notes of a plain search there is hardly ever a typed one.
+    const typed = { tagGroups: [{ tags: kinds.map((kind) => `kind:${kind}`), match: "any_strict" as const }] };
+    const pages = await withClient(conn(), (client, signal) =>
+      Promise.all((moment === "failed" ? [typed, {}] : [typed]).map((filter) =>
+        client.recall(bankId, query.slice(0, 500), { budget: "low", maxTokens: 4096, includeEntities: false, ...filter, signal }))));
+    const results = [...new Map(pages.flatMap((page) => page.results ?? []).map((n) => [n.id, n])).values()];
     const names = (text: string) => tool !== "" && text.toLowerCase().includes(tool.toLowerCase());
-    const found = (data.results ?? []).filter((n) => {
-      const score = n.scores?.reranker ?? 0;
-      if (hasKind(n, kinds)) return score >= MIN_TYPED;
-      return moment === "failed" && score >= MIN_UNTYPED && names(n.text);
-    }).slice(0, MAX_JUDGED);
-    return (await deps.topics.helpful(TITLES[moment], query, found)).slice(0, MAX_NOTES);
+    const byName = (n: (typeof results)[number]) => moment === "failed" && (n.scores?.reranker ?? 0) >= MIN_UNTYPED && names(n.text);
+    const found = results.filter((n) => hasKind(n, kinds) || byName(n)).slice(0, MAX_JUDGED);
+    // The reranker gave the one lesson about an rsync that wiped a disk 0.1 for an rsync command, so its score decides
+    // only while the decision model is away.
+    const helpful = (await deps.topics.helpful(TITLES[moment], query, found)) ?? found.filter((n) => byName(n) || (n.scores?.reranker ?? 0) >= MIN_TYPED);
+    return helpful.slice(0, MAX_NOTES);
   }
 
   bb.rpc.register(momentsContract, {

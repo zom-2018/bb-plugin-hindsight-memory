@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.0
+
+- Auto-retain keeps the real answer when a background task reports before the turn is over. The report joins the turn, and bb then hands out the agent's remark on it ("a late notice, nothing changes") as the last text; the answer before it was never saved. Now both are.
+- Auto-recall asks for `mid` with room for 8000 tokens instead of `low` with 1024. The server cut the ranked list before the plugin's own filters, which drop most of it. On 70 real messages 93 notes instead of 52 pass them with the larger room alone.
+- Source facts get 16000 tokens instead of 2048: a note whose sources did not fit counted as foreign.
+- Notes after a failed run and before a risky command are filtered by kind on the server. The plain search returned hardly any typed notes. The decision model picks among them; the reranker floor (it gave the lesson about a wiped disk 0.1) applies only while that model is away.
+
 ## 0.11.0
 
 - Auto-recall asks the decision model (`topicApiUrl`) whether each found note helps with the message, and leaves out those that do not. On 401 hand-labelled notes of a live fortnight 39% were useful and 31% off topic; the reranker score could not tell them apart. The model kept 113 of the 158 useful ones and dropped 99 of the 122 off-topic ones, in 0.23 s.

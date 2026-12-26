@@ -42,6 +42,35 @@ function startTurn(harness: FakePluginHarness, text = USER_TEXT, thread = idleTh
 const row = (id: string, text: string, extra: Record<string, unknown> = {}) =>
   queuedUs(id, { content: [textBlock(text)], waitingOn: null, initiator: "user", ...extra } as never);
 
+describe("auto-retain: a background report inside the turn", () => {
+  const agent = (text: string) => ({ type: "agentMessage", id: text.slice(0, 5), text });
+  const user = (text: string) => ({ type: "userMessage", id: text.slice(0, 5), content: [{ type: "text", text }] });
+  const NOTE = "<background-task-notification>\n  <task-id>b1</task-id>";
+  const REMARK = "Это запоздалое уведомление, выводы не меняются.";
+  const loadWith = (items: object[]) => {
+    const events = [{ type: "turn/started", data: {} }, ...items.map((item) => ({ type: "item/completed", data: { item } }))].map((e, seq) => ({ ...e, seq }));
+    return loader.load({ apiUrl: mock.url, bankId: BANK, autoRetain: true }, { threads: { ...updateOk, events: { list: async () => [...events].reverse() } } } as never);
+  };
+
+  it("saves the answer the report came after, not only the remark on the report", async () => {
+    retainOk();
+    const harness = await loadWith([agent("Смотрю журнал"), agent(REPORT), user(NOTE), agent(REMARK)]);
+    await startTurn(harness);
+    await finishTurn(harness, REMARK);
+
+    expect(savedContent()).toBe(`User: ${USER_TEXT}\n\nAssistant: ${REPORT}\n\n${REMARK}`);
+  });
+
+  it("takes only the last text when a message of the user came before it", async () => {
+    retainOk();
+    const harness = await loadWith([agent("Смотрю журнал"), user(STEER), agent("готово")]);
+    await startTurn(harness);
+    await finishTurn(harness, "готово");
+
+    expect(savedContent()).toBe(`User: ${USER_TEXT}\n\nAssistant: готово`);
+  });
+});
+
 describe("auto-retain: steer inside a running turn", () => {
   it("saves a direct steer after the opening message, before the answer", async () => {
     retainOk();

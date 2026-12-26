@@ -14,9 +14,6 @@
 - `hindsight_retain` refuses text with the value of a secret variable.
 - Pi helper (`pi/hindsight-moments.ts`, setting `activeRecall`): run cards before a tool's first run, notes after a failed run, lessons before a risky command, the thread's own decisions after a compaction.
 - `skipRetainPlugins`: turns of threads started by the listed plugins are not saved.
-
-## Unreleased
-
 - The "started without memory" warning has a close button. Closing it hides the warning in that thread for good.
 
 ## 0.8.0

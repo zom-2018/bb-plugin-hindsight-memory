@@ -28,9 +28,22 @@ const RULES_TTL_MS = 600_000;
 const MAX_ERROR_CHARS = 400;
 const PREFIX = /^(?:sudo|env|nohup|time|exec|then|do|else|timeout\s+\S+|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*))\s+/;
 
+const HEREDOC = /([^\n]*)<<-?\s*(['"]?)(\w+)\2([^\n]*)\n(?:([\s\S]*?)\n)?[ \t]*\3(?=\n|$)/g;
+const INLINE_SCRIPT = /\b(python3?|node|perl|ruby)(\s[^\n'"]*-\w*[ce]\s+)('[^']*'|"[^"]*")/g;
+const QUOTED_VALUE = /\b[A-Za-z_]\w*=(?:"(?:(?!\$\()[^"])*"|'[^']*')/g;
+
+/** Drops file contents, scripts in other languages and values: their first words are not commands. */
+function shellOnly(line: string): string {
+  return line
+    .replace(HEREDOC, (_all, before: string, _quote, _word, after: string, body = "") =>
+      /\b(?:ba|z|s)?sh\b/.test(before) && !/\b(?:cat|python3?|node|psql|sqlite3|tee)\b/.test(before) ? `${before}${after}\n${body}` : `${before}${after}`)
+    .replace(INLINE_SCRIPT, "$1")
+    .replace(QUOTED_VALUE, "");
+}
+
 /** Names of the commands a shell line runs, also inside ssh '...', $(...) and pipes. A rough split, not a shell parser. */
 export function commandsOf(line: string): string[] {
-  const names = line.split(/[;&|\n(){}`'"]+/).map((part) => {
+  const names = shellOnly(line).split(/[;&|\n(){}`'"]+/).map((part) => {
     let rest = part.trim();
     while (PREFIX.test(rest)) rest = rest.replace(PREFIX, "");
     const name = rest.match(/^[\w.:\\/~+-]+/)?.[0].split(/[\\/]/).at(-1) ?? "";

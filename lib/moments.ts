@@ -8,13 +8,14 @@ import { withClient, type HindsightConnection } from "./hindsight-client";
 import { errorFields, kv } from "./log";
 import { formatMemoryBlock } from "./prompt";
 import { findSecretLike } from "./secret-guard";
-import { hasKind } from "./topics";
+import { hasKind, type TopicModel } from "./topics";
 
 const TIMEOUT_MS = 4000;
 const CARDS_TTL_MS = 60_000;
 const MAX_CARDS = 200;
 const MAX_CARD_CHARS = 1500;
 const MAX_NOTES = 3;
+const MAX_JUDGED = 12;
 const MAX_THREAD_NOTES = 12;
 const MAX_BLOCK_CHARS = 2000;
 const MIN_TYPED = 0.4;
@@ -73,7 +74,7 @@ const TITLES = {
 
 type Card = { tool: string; machine: string | null; text: string };
 
-export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: boolean; bankId: string }; conn(): HindsightConnection; machine(threadId: string): string | undefined; cards: Cards }) {
+export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: boolean; bankId: string }; conn(): HindsightConnection; machine(threadId: string): string | undefined; cards: Cards; topics: TopicModel }) {
   let cached: { at: number; bankId: string; cards: Card[] } | null = null;
   const conn = () => ({ ...deps.conn(), timeoutMs: TIMEOUT_MS });
 
@@ -91,7 +92,7 @@ export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: 
     return found;
   }
 
-  type Note = { text: string; type?: string | null; tags?: string[] | null };
+  type Note = { text: string; type?: string | null; mentioned_at?: string | null; tags?: string[] | null };
 
   /** What this thread settled before its context was cut: read by document, so no search and no model. */
   async function ownNotes(bankId: string, threadId: string): Promise<Note[]> {
@@ -106,11 +107,12 @@ export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: 
       client.recall(bankId, query.slice(0, 500), { budget: "low", maxTokens: 1024, includeEntities: false, signal }));
     const kinds = moment === "failed" ? ["howto", "lesson"] : ["lesson", "preference"];
     const names = (text: string) => tool !== "" && text.toLowerCase().includes(tool.toLowerCase());
-    return (data.results ?? []).filter((n) => {
+    const found = (data.results ?? []).filter((n) => {
       const score = n.scores?.reranker ?? 0;
       if (hasKind(n, kinds)) return score >= MIN_TYPED;
       return moment === "failed" && score >= MIN_UNTYPED && names(n.text);
-    }).slice(0, MAX_NOTES);
+    }).slice(0, MAX_JUDGED);
+    return (await deps.topics.helpful(TITLES[moment], query, found)).slice(0, MAX_NOTES);
   }
 
   bb.rpc.register(momentsContract, {

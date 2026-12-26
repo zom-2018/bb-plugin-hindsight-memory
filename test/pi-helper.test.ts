@@ -40,6 +40,17 @@ describe("commandsOf", () => {
   ])("%s", (command, expected) => {
     expect(commandsOf(command)).toEqual(expect.arrayContaining(expected));
   });
+
+  // Live: "db" and "E" were taken for tools, and memory answered with a switchboard DB-0 and birth records.
+  it.each([
+    ["cat > a.py <<'E'\nimport json\ndb=open('x')\nE\nscp a.py host:", ["cat", "scp"]],
+    ["python3 -I - <<E\nfor x in y: print(x)\nE", ["python3"]],
+    ["python3 -c 'import json; db = 1'\nls", ["python3", "ls"]],
+    ["export RTK_DB_PATH='/var/T/history.db'; ls", ["export", "ls"]],
+    ["ssh nuc bash -s <<'E'\ngog auth list\nE", ["ssh", "gog"]],
+  ])("takes no words of a script or a file for commands: %s", (command, expected) => {
+    expect(commandsOf(command)).toEqual(expected);
+  });
 });
 
 describe("Pi helper", () => {

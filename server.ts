@@ -331,7 +331,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   const topics = new TopicModel(bb.log, () => live.topicApiUrl, conn);
   const auto = registerAuto(bb, { cfg: () => live, conn, facts, topics, cards });
-  registerMoments(bb, { cfg: () => live, conn, machine: (threadId) => facts.get(threadId)?.machine, cards });
+  registerMoments(bb, { cfg: () => live, conn, machine: (threadId) => facts.get(threadId)?.machine, cards, topics });
   settings.onChange((next, prev) => {
     live = next;
     const changed: Record<string, string | number | boolean> = {};

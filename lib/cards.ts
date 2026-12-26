@@ -10,7 +10,11 @@ import { withClient, type HindsightConnection } from "./hindsight-client";
 import { errorFields, kv } from "./log";
 
 const MAX_CARDS = 200; // shortcut: only the newest cards of a thread are shown, page them when a thread needs more
+const MAX_STORED_CHARS = 16_000; // a whole turn, to tell its facts from those of earlier turns
 const MAX_REQUEST_CHARS = 4000;
+// The server takes a grown thread's last chunk apart again, so a turn's card also gets facts of earlier turns.
+// Measured on 27 facts of 4 turns: own facts share 0.53-1.0 of their words with the turn, the others 0-0.35.
+const MIN_SHARED_WORDS = 0.45;
 const MAX_ITEM_CHARS = 2000;
 const MAX_ITEMS = 50;
 const KEEP_MS = 90 * 86_400_000;
@@ -28,6 +32,15 @@ type Data = Omit<MemoryCard, "id" | "at" | "anchorSeq"> & { operationId?: string
 
 const last = (head: Head, role: Message["role"], upTo = Infinity) =>
   head.items.filter((m) => m.role === role && m.messageSeq <= upTo).at(-1)?.messageSeq ?? 0;
+
+const wordsOf = (text: string) => new Set((text.toLowerCase().match(/[a-zа-яё0-9]{5,}/g) ?? []).map((w) => w.slice(0, 5)));
+
+/** Whether a fact was taken from this text, by the words of its first part (before "| When: ..."). */
+export function isFrom(fact: string, text: string): boolean {
+  const words = [...wordsOf(fact.split(" | ")[0])];
+  const own = wordsOf(text);
+  return words.length === 0 || words.filter((w) => own.has(w)).length / words.length >= MIN_SHARED_WORDS;
+}
 
 export class Cards {
   private readonly db;
@@ -90,7 +103,7 @@ export class Cards {
   private async add(id: string, threadId: string, place: Place, data: Data, before?: Promise<Head | null>) {
     try {
       const head = (await (before ?? this.head(threadId))) ?? { items: [], maxSeq: 0 };
-      const cut = { ...data, request: data.request.slice(0, MAX_REQUEST_CHARS), items: data.items.slice(0, MAX_ITEMS).map((t) => t.slice(0, MAX_ITEM_CHARS)) };
+      const cut = { ...data, request: data.request.slice(0, MAX_STORED_CHARS), items: data.items.slice(0, MAX_ITEMS).map((t) => t.slice(0, MAX_ITEM_CHARS)) };
       this.db.prepare("INSERT INTO cards (id, thread_id, at, after_seq, anchor_seq, data) VALUES (?, ?, ?, ?, ?, ?)")
         .run(id, threadId, Date.now(), head.maxSeq, this.anchor(threadId, place, head), JSON.stringify(cut));
       this.bb.realtime.publish(CHANNEL, { threadId });
@@ -108,7 +121,7 @@ export class Cards {
         if (row.anchor_seq !== null) this.db.prepare("UPDATE cards SET anchor_seq = ? WHERE id = ?").run(row.anchor_seq, row.id);
       }
       const { operationId, documentId, ...data } = await this.settle(row);
-      return { id: row.id, at: row.at, anchorSeq: row.anchor_seq, ...data };
+      return { id: row.id, at: row.at, anchorSeq: row.anchor_seq, ...data, request: data.request.slice(0, MAX_REQUEST_CHARS) };
     }));
   }
 
@@ -128,8 +141,10 @@ export class Cards {
       if (status === "completed") {
         const facts = await withClient(conn, (client, signal) =>
           client.listMemories(conn.bankId, { documentId: data.documentId, timeField: "created_at", startDate: new Date(row.at - 60_000).toISOString(), limit: 200, signal }));
-        data.items = (facts.items as Array<{ text: string; metadata?: { card_id?: string } | null }>)
+        const all = (facts.items as Array<{ text: string; metadata?: { card_id?: string } | null }>)
           .filter((f) => f.metadata?.card_id === row.id).map((f) => f.text.slice(0, MAX_ITEM_CHARS));
+        data.items = data.documentId === row.thread_id ? all.filter((fact) => isFrom(fact, data.request)) : all;
+        if (all.length > data.items.length) data.note = `Ещё фактов: ${all.length - data.items.length}. Похоже, они из прошлых реплик: сервер перечитал их вместе с этой`;
         data.status = "done";
       }
       if (data.status !== "pending") this.db.prepare("UPDATE cards SET data = ? WHERE id = ?").run(JSON.stringify(data), row.id);

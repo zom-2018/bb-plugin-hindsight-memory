@@ -5,6 +5,8 @@
 - Auto-recall asks the decision model (`topicApiUrl`) whether each found note helps with the message, and leaves out those that do not. On 401 hand-labelled notes of a live fortnight 39% were useful and 31% off topic; the reranker score could not tell them apart. The model kept 113 of the 158 useful ones and dropped 99 of the 122 off-topic ones, in 0.23 s.
 - Every note carries the time it was saved, in auto-recall, in the tools and after a compaction. Before, "the server is down" and the later "the server is back" looked equally fresh.
 - Memory cards are closed until clicked.
+- The card of a saved turn lists the facts of that turn. The server takes a thread's last chunk apart again with every turn, and the card also listed what earlier turns had said; now it only counts those.
+- The Pi helper no longer takes words of a script or a file for commands. "db" in a Python script brought notes about a switchboard "DB-0". Notes after a failed run and before a risky command also have to help, by the same decision model.
 
 ## 0.10.0
 

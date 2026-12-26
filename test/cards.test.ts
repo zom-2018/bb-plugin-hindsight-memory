@@ -74,7 +74,9 @@ describe("memory cards", () => {
   });
 
   it("puts the saved turn under its answer", async () => {
-    mock.reply(() => ({ body: { success: true, bank_id: BANK, items_count: 1, async: true, operation_id: "op-1", status: "pending" } }));
+    let facts: object[] = [];
+    mock.reply((r) => ({ body: r.path.includes("/memories/list") ? { items: facts, total: 2, limit: 100, offset: 0 }
+      : { success: true, bank_id: BANK, items_count: 1, async: true, operation_id: "op-1", status: facts.length ? "completed" : "pending" } }));
     const harness = await load({ autoRetain: true });
     await runHook(harness, dispatchCtx({ thread: idleThread() }));
     outline.push({ messageSeq: 30, role: "user" }, { messageSeq: 40, role: "assistant" });
@@ -82,5 +84,10 @@ describe("memory cards", () => {
     const [card] = await cards(harness);
     expect(card).toMatchObject({ anchorSeq: 40, write: true, status: "pending" });
     expect(card.request).toContain("Копия настроена");
+    // The server took an earlier turn apart again and gave its facts this card's id too.
+    facts = ["Копия базы настроена, восстановление проверено", "Правила классификации записей изменены владельцем"].map((text, i) => ({ id: `${i}`, text, metadata: { card_id: card.id } }));
+    const [done] = await cards(harness);
+    expect(done).toMatchObject({ status: "done", items: ["Копия базы настроена, восстановление проверено"] });
+    expect(done.note).toContain("Ещё фактов: 1");
   });
 });

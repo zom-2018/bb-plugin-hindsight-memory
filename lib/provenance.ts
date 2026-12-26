@@ -121,16 +121,14 @@ export function noteScope(
   projectId: string | undefined,
   threadId: string,
 ): NoteScope {
-  if (!projectId) return "foreign";
-  const own = field(result.metadata, "project_id");
-  if (own && own !== projectId) return "foreign";
   const ids = result.source_fact_ids ?? [];
   const facts = ids.length === 0 ? [result] : ids.map((id) => sourceFacts?.[id]);
   if (facts.some((fact) => !fact)) return "foreign";
+  if (facts.every((fact) => field(fact?.metadata, "thread_id") === clean(threadId))) return "thread";
+  const own = field(result.metadata, "project_id");
+  if (!projectId || (own && own !== projectId)) return "foreign";
   const projects = facts.map((fact) => field(fact?.metadata, "project_id"));
-  if (projects.every((p) => p === projectId)) {
-    return facts.every((fact) => field(fact?.metadata, "thread_id") === clean(threadId)) ? "thread" : "project";
-  }
+  if (projects.every((p) => p === projectId)) return "project";
   return !own && projects.every((p) => p === "") ? "unscoped" : "foreign";
 }
 

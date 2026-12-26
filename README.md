@@ -90,7 +90,7 @@ and limited to letters, digits and `._:@/+-`.
 | `minRerankerShortNote` | `0.5` | auto-recall: floor for an observation under 60 characters with no source text |
 | `minRerankerNoProject` | `0.7` | auto-recall: floor for a note that names no project (wiki, imports, other clients); above 1 keeps them out |
 | `topicApiUrl` | empty | System One decision model that names the topic of a message; empty: search without topics |
-| `minRerankerSameTopic` | `0.5` | auto-recall: floor for a note of another project on the message's topic |
+| `minRerankerSameTopic` | `0.7` | auto-recall: floor for a note of another project on the message's topic |
 | `activeRecall` | `false` | answer the Pi helper (see Topics and moments) |
 | `skipRetainPlugins` | empty | auto-retain: plugin ids, comma separated, whose threads are not saved |
 | `shortQueryChars` | `40` | auto-recall: a shorter message is searched with the thread title and the end of the last answer |

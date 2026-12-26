@@ -92,7 +92,7 @@ export const DEFAULT_THRESHOLDS: Thresholds = {
   minReranker: 0.3,
   minRerankerShortNote: 0.5,
   minRerankerNoProject: 0.7,
-  minRerankerSameTopic: 0.5,
+  minRerankerSameTopic: 0.7, // 80 real messages: at 0.5 about 1 of the 7 added notes was useful
   shortQueryChars: 40,
   minFollowUpChars: 240,
 };

@@ -11,7 +11,7 @@ let mock: MockApi;
 beforeEach(async () => { mock = await startMockApi(); });
 afterEach(async () => { await loader.disposeAll(); await mock.close(); });
 
-type Note = { id: string; text: string; reranker: number; project?: string; tags?: string[]; focused?: boolean };
+type Note = { id: string; text: string; reranker: number; project?: string; thread?: string; tags?: string[]; focused?: boolean };
 type Answer = { choice: string; confidence: number };
 
 /** The bank names its topics, the decision model picks one, recall returns the notes. */
@@ -24,7 +24,7 @@ function serve(notes: Note[], answer: Answer | number, extra: Record<string, unk
     if (r.path.endsWith("/memories/recall")) {
       return { body: { trace: {}, source_facts: {}, results: notes.filter((n) => Boolean(n.focused) === Boolean(r.body.tag_groups)).map((n) => ({
         id: n.id, text: `${n.text}: подробности, которых хватает для длинной заметки о работе`, type: "world", tags: n.tags ?? [],
-        scores: { final: n.reranker, reranker: n.reranker }, metadata: { project_id: n.project ?? "project-1" },
+        scores: { final: n.reranker, reranker: n.reranker }, metadata: { project_id: n.project ?? "project-1", ...(n.thread ? { thread_id: n.thread } : {}) },
       })) } };
     }
     return { body: extra };
@@ -47,8 +47,8 @@ const MESSAGE = "Почини плагин памяти в BB, он не пок�
 describe("auto-recall by topic", () => {
   it("puts notes of the message's topic first and lets them come from another project", async () => {
     serve([
-      { id: "a", text: "Заметка проекта", reranker: 0.6 },
-      { id: "b", text: "Чужая по теме", reranker: 0.58, project: "proj-other", tags: ["topic:bb-plugins"] },
+      { id: "a", text: "Заметка проекта", reranker: 0.8 },
+      { id: "b", text: "Чужая по теме", reranker: 0.72, project: "proj-other", tags: ["topic:bb-plugins"] },
       { id: "c", text: "Чужая не по теме", reranker: 0.99, project: "proj-other", tags: ["topic:miata"] },
     ], { choice: "bb-plugins", confidence: 0.9 });
     const harness = await load();
@@ -59,8 +59,15 @@ describe("auto-recall by topic", () => {
     expect(block).not.toContain("Чужая не по теме");
   });
 
+  it("never repeats the thread's own notes, even when they look like another project's", async () => {
+    serve([{ id: "own", text: "Своя заметка", reranker: 0.9, project: "proj-other", thread: "thread-1", tags: ["topic:bb-plugins"] }], { choice: "bb-plugins", confidence: 0.9 });
+    const harness = await load();
+    await send(harness, MESSAGE);
+    expect(blocks(harness)).toEqual([]);
+  });
+
   it("searches state, decisions, preferences and reference of the topic at thread start and on a change, not in between", async () => {
-    serve([{ id: "s", text: "Остановились на тестах", reranker: 0.55, tags: ["topic:bb-plugins", "kind:state"], focused: true }], { choice: "bb-plugins", confidence: 0.9 });
+    serve([{ id: "s", text: "Остановились на тестах", reranker: 0.75, tags: ["topic:bb-plugins", "kind:state"], focused: true }], { choice: "bb-plugins", confidence: 0.9 });
     const harness = await load();
     await send(harness, MESSAGE);
     await send(harness, `${MESSAGE} ещё раз`);

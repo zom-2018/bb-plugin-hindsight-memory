@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0
+
+- Topics: a small decision model (`topicApiUrl`) names the topic of a message. Notes tagged with it rank higher and may come from another project.
+- At thread start and when the topic changes, auto-recall also searches the topic's state, decisions, preferences and reference notes.
+- `hindsight_retain` takes a `kind`. `howto` is one run card per tool and machine, `state` one note per thread; a new one replaces the old one.
+- `hindsight_retain` refuses text with the value of a secret variable.
+- Pi helper (`pi/hindsight-moments.ts`, setting `activeRecall`): run cards before a tool's first run, notes after a failed run, lessons before a risky command, the thread's own decisions after a compaction.
+- `skipRetainPlugins`: turns of threads started by the listed plugins are not saved.
+
 ## Unreleased
 
 - The "started without memory" warning has a close button. Closing it hides the warning in that thread for good.

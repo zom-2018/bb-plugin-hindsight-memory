@@ -89,6 +89,10 @@ and limited to letters, digits and `._:@/+-`.
 | `minReranker` | `0.3` | auto-recall: drop notes the reranker scored lower |
 | `minRerankerShortNote` | `0.5` | auto-recall: floor for an observation under 60 characters with no source text |
 | `minRerankerNoProject` | `0.7` | auto-recall: floor for a note that names no project (wiki, imports, other clients); above 1 keeps them out |
+| `topicApiUrl` | empty | System One decision model that names the topic of a message; empty: search without topics |
+| `minRerankerSameTopic` | `0.5` | auto-recall: floor for a note of another project on the message's topic |
+| `activeRecall` | `false` | answer the Pi helper (see Topics and moments) |
+| `skipRetainPlugins` | empty | auto-retain: plugin ids, comma separated, whose threads are not saved |
 | `shortQueryChars` | `40` | auto-recall: a shorter message is searched with the thread title and the end of the last answer |
 | `minFollowUpChars` | `240` | auto-retain: shortest answer saved from a turn no user message started |
 
@@ -108,7 +112,8 @@ behind it comes from the current BB project. A note whose facts all come from
 the thread itself is left out: the thread already holds it. A note that names
 no project (wiki, imports, other clients) needs a reranker score of
 `minRerankerNoProject`, and a message shorter than `shortQueryChars` gets
-none of those. Notes of another project never come. An observation built from
+none of those. Notes of another project
+come only when they are on the message's topic (see Topics and moments). An observation built from
 several facts can conflate decisions from different dates. Use the manual
 tools when you need to search across projects.
 
@@ -193,6 +198,27 @@ plugin reload loses an answer not yet delivered.
 Recalled notes are marked as background, not instructions, but they are still
 text from the bank: a poisoned memory can steer an agent. Keep the bank clean.
 
+## Topics and moments
+
+**Topics.** They need a bank whose `entity_labels` has the groups `topic` and `kind`
+with `tag: true`, so the server tags every new fact with `topic:<name>` and
+`kind:<name>`. The plugin offers the bank's own list of topics to the model at
+`topicApiUrl` (`POST /v1/systemone`, 2 s at most). An answer below 0.7 confidence,
+"other" or a failure leaves the search as it was. A sure topic ranks its notes
+higher and lets them in from other projects. When a thread starts on a topic or
+turns to it, a second search brings its `state`, `decision`, `preference` and
+`reference` notes. The kinds are profile, preference, decision, state, reference,
+howto and lesson. A `howto` note is stored with the bank strategy `card`; define it
+as `{"retain_extraction_mode": "verbatim"}` to keep the card word for word.
+
+**Moments.** bb cannot see a tool call before it runs. Copy
+`pi/hindsight-moments.ts` to `~/.pi-bolt/agent/extensions/` (or
+`~/.pi/agent/extensions/`) on each machine and set `activeRecall`. The first run of
+a tool with a run card and a risky command with a lesson in memory stop once and
+show the note; the second try runs. A failed run gets notes about the tool. After a
+compaction the thread's own decisions and state come back. The rules live in
+`lib/moments.ts`. With the plugin down the helper does nothing.
+
 ## Logs
 
 `bb plugin logs hindsight-memory` shows one line per action with its result:
@@ -235,6 +261,9 @@ settings line names a changed secret as `apiKey=set` or `unset`.
 - `lib/limit.ts`: a counting semaphore per key (recalls per thread).
 - `lib/hindsight-client.ts`: HTTP client, timeout, cancel, error mapping.
 - `lib/breaker.ts`: stops auto-recall while the server is down.
+- `lib/topics.ts`: the topic of a message, topic and kind tags of a note.
+- `lib/moments.ts`: rules and searches for the Pi helper.
+- `pi/hindsight-moments.ts`: the Pi / Pi-Bolt extension that catches tool runs and compactions.
 - `lib/reflect.ts`: the auto-reflect query and its block.
 - `lib/secret-guard.ts`: credential shape checks at the memory boundary.
 - `test/hindsight.test.ts`, `test/auto.test.ts`, `test/logs.test.ts`, `test/provenance.test.ts`, `test/recall-limits.test.ts`, `test/retain-turns.test.ts`, `test/recall-race.test.ts`, `test/recall-group.test.ts`, `test/limit.test.ts`, `test/recall-concurrency.test.ts`, `test/breaker.test.ts`, `test/auto-reflect.test.ts`: tests against a local mock HTTP server and the SDK fake host. They never call a live API.

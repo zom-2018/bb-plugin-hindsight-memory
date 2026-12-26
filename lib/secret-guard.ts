@@ -23,3 +23,8 @@ export function findSecretLike(text: string): string | null {
   }
   return null;
 }
+
+/** A secret-looking variable written with its value: NAME=abc. NAME=$VAR, NAME=$(cmd) and NAME=<placeholder> are fine. */
+export function hasEnvValue(text: string): boolean {
+  return /\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS)[A-Z0-9_]*=["']?(?![$<{*.…"'\s])\S{4,}/.test(text);
+}

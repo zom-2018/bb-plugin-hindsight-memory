@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import { commandsOf, registerHelper } from "../pi/hindsight-moments";
+
+const RULES = {
+  enabled: true,
+  cards: [{ tool: "gog", machine: null, text: "gog gmail search --readonly; нужна GOG_HOME" }],
+  ordinary: ["grep", "cd"],
+  risky: [{ name: "rsync --delete", tool: "rsync", pattern: "\\brsync\\b.*--delete" }],
+};
+
+/** A stand-in for Pi: keeps the handlers and what the helper sent. */
+function helper(notes: string | null = "- [world] заметка", rules: object | null = RULES, context = "") {
+  const handlers: Record<string, (event: any, ctx: any) => any> = {};
+  const asked: any[] = [];
+  const sent: any[] = [];
+  registerHelper(
+    { on: (name: string, fn: any) => { handlers[name] = fn; }, sendMessage: (m: any) => { sent.push(m); } } as never,
+    async (method, input) => {
+      asked.push({ method, ...input });
+      if (!rules) throw new Error("down");
+      return method === "helperRules" ? rules : { text: notes };
+    },
+    "thr_1",
+  );
+  const ctx = { sessionManager: { buildContextEntries: () => [context] } };
+  const emit = (name: string, event: any) => handlers[name](event, ctx);
+  const call = (command: string) => emit("tool_call", { toolName: "bash", input: { command } });
+  const result = (command: string, isError: boolean) =>
+    emit("tool_result", { toolName: "bash", input: { command }, isError, content: [{ type: "text", text: "keyring error" }] });
+  return { emit, call, result, asked, sent };
+}
+
+describe("commandsOf", () => {
+  it.each([
+    ["cd /tmp && GOG_HOME=x /opt/bin/gog gmail | grep a", ["cd", "gog", "grep"]],
+    ["ssh -o BatchMode=yes bb-linux 'export A=1; gog auth list'", ["ssh", "export", "gog"]],
+    ["sudo timeout 30 docker ps", ["docker"]],
+    ["echo $(date)", ["echo", "date"]],
+  ])("%s", (command, expected) => {
+    expect(commandsOf(command)).toEqual(expect.arrayContaining(expected));
+  });
+});
+
+describe("Pi helper", () => {
+  it("stops the first run of a tool once to show its card, and not again when the session already has it", async () => {
+    const h = helper();
+    expect((await h.call("gog gmail search")).reason).toContain("GOG_HOME");
+    expect(await h.call("gog gmail search")).toBeUndefined();
+    expect(await h.call("ls -la")).toBeUndefined();
+    const seen = helper(null, RULES, "[карточка запуска: gog]");
+    expect(await seen.call("gog gmail search")).toBeUndefined();
+  });
+
+  it("stops a risky command once, and only when memory has a lesson", async () => {
+    const h = helper("- [world] rsync --delete стёр файлы");
+    expect((await h.call("rsync -a --delete a/ b/")).reason).toContain("стёр файлы");
+    expect(await h.call("rsync -a --delete a/ b/")).toBeUndefined();
+    expect(await helper(null).call("rsync -a --delete a/ b/")).toBeUndefined();
+  });
+
+  it("adds notes to a failed run once per tool, skips ordinary tools, and asks to save a card when it works later", async () => {
+    const h = helper();
+    expect((await h.result("foo --bad", true)).content.at(-1).text).toContain("заметка");
+    expect(await h.result("foo --bad", true)).toBeUndefined();
+    expect(await h.result("grep a b", true)).toBeUndefined();
+    expect((await h.result("foo --good", false)).content.at(-1).text).toContain("kind=howto");
+    expect(await h.result("foo --good", false)).toBeUndefined();
+  });
+
+  it("gives the thread's notes back after a compaction and may show cards again", async () => {
+    const h = helper();
+    await h.call("gog gmail");
+    await h.emit("session_compact", {});
+    expect(h.sent[0].content).toContain("заметка");
+    expect((await h.call("gog gmail")).block).toBe(true);
+  });
+
+  it("does nothing when the plugin is down or switched off", async () => {
+    for (const h of [helper("x", null), helper("x", { ...RULES, enabled: false })]) {
+      expect(await h.call("gog gmail; rsync --delete a b")).toBeUndefined();
+      expect(await h.result("foo", true)).toBeUndefined();
+      await h.emit("session_compact", {});
+      expect(h.sent).toEqual([]);
+    }
+  });
+});

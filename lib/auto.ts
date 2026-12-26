@@ -23,6 +23,7 @@ import { buildReflectQuery, formatReflectBlock } from "./reflect";
 import { noteScope, provenanceMetadata, sourceOf, type FactsStore } from "./provenance";
 import { findSecretLike } from "./secret-guard";
 import { ShownNotes, noteKey } from "./shown";
+import { FOCUS_KINDS, hasTopic, type TopicModel } from "./topics";
 
 const AUTO_RECALL_TIMEOUT_MS = 8000;
 // Hindsight answers recalls one after another. Measured on a live bank: 20 rows
@@ -31,6 +32,10 @@ const AUTO_RECALL_TIMEOUT_MS = 8000;
 // up to SLOT_WAIT_MS. A held message waits at most SLOT_WAIT_MS + the recall timeout.
 const MAX_CONCURRENT_RECALLS = 6;
 const SLOT_WAIT_MS = 8000;
+// Notes of the message's topic rank as if the reranker scored them this much higher. A first guess, not measured.
+const TOPIC_BOOST = 0.15;
+// What the automations plugin puts before the prompt; it says nothing about the subject.
+const AUTOMATION_PREFIX = /^\[bb automation [^\]]*\]\s*/;
 const MIN_QUERY_CHARS = 8;
 const MAX_QUERY_CHARS = 500;
 const CONTEXT_ANSWER_CHARS = 300;
@@ -75,6 +80,8 @@ export interface Thresholds {
   minRerankerShortNote: number;
   /** Floor for a note that names no project (wiki, imports, other clients). Above 1 keeps them out. Not measured: a first guess. */
   minRerankerNoProject: number;
+  /** Floor for a note outside the project when it is on the message's topic. */
+  minRerankerSameTopic: number;
   /** A message shorter than this is searched with the thread title and the end of the last answer. */
   shortQueryChars: number;
   /** The answer of a turn no user started is saved only from this length on. */
@@ -85,6 +92,7 @@ export const DEFAULT_THRESHOLDS: Thresholds = {
   minReranker: 0.3,
   minRerankerShortNote: 0.5,
   minRerankerNoProject: 0.7,
+  minRerankerSameTopic: 0.5,
   shortQueryChars: 40,
   minFollowUpChars: 240,
 };
@@ -98,11 +106,15 @@ export interface AutoDeps {
     /** Another Hindsight API for auto-reflect only, such as one with a faster reflect model. Empty: apiUrl. */
     autoReflectApiUrl?: string;
     showSources: boolean;
+    /** Plugin ids, comma separated: turns of threads they started are not saved. */
+    skipRetainPlugins?: string;
     bankId: string;
   } & Thresholds;
   conn(): HindsightConnection;
   /** What bb told us about each thread: shared with the tools. */
   facts: FactsStore;
+  /** Names the topic of a message. Without it the search knows no topics. */
+  topics?: TopicModel;
   /** Limits on recalls per thread. Tests make them small; the plugin uses the defaults. */
   limits?: { perThread?: number; slotWaitMs?: number; breakerCooldownMs?: number; startupReflectMs?: number };
 }
@@ -154,6 +166,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
   const rowKind = new Map<string, DispatchKind>(); // queued row -> how its dispatch will reach the provider
   const groupOf = new Map<string, readonly string[]>(); // queued row -> ids of its grouped dispatch, in queue order
   const titles = new Map<string, string>(); // thread -> title
+  const lastTopic = new Map<string, string>(); // thread -> topic of its last message with a sure one
   const lastAnswers = new Map<string, string>(); // thread -> last assistant answer
 
   const recheck = () =>
@@ -358,7 +371,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
   // The timeout of the request starts here, after the slot was taken, so a row
   // that waited for its turn still gets the full time for its own recall.
   // Source facts come back always: they name the project of each observation.
-  function recallOnce(bankId: string, query: string) {
+  // With a topic it searches only the notes a thread needs when it starts on that topic.
+  function recallOnce(bankId: string, query: string, topic?: string) {
     const conn = { ...deps.conn(), timeoutMs: AUTO_RECALL_TIMEOUT_MS };
     return withClient(conn, (client, signal) =>
       client.recall(bankId, query, {
@@ -367,9 +381,33 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
         includeSourceFacts: true,
         maxSourceFactsTokens: SOURCE_FACTS_TOKENS,
         includeEntities: false,
+        ...(topic
+          ? { tagGroups: [
+              { tags: [`topic:${topic}`], match: "any_strict" as const },
+              { tags: FOCUS_KINDS.map((kind) => `kind:${kind}`), match: "any_strict" as const },
+            ] }
+          : {}),
         signal,
       }),
     );
+  }
+
+  /** The topic of a message and, when the thread starts on it or turns to it, what is known about it. */
+  async function recallTopic(bankId: string, threadId: string, text: string, query: string) {
+    const topic = (await deps.topics?.ask(text)) ?? null;
+    if (!topic) return { topic, data: null };
+    const known = lastTopic.get(threadId) === topic;
+    track(lastTopic, threadId, topic);
+    return { topic, data: known ? null : await recallOnce(bankId, query, topic).catch(() => null) };
+  }
+
+  /** The plain search with the topic's notes added to it. Only the plain one may fail the recall. */
+  async function recallBoth(bankId: string, threadId: string, text: string, query: string) {
+    const [plain, { topic, data }] = await Promise.all([recallOnce(bankId, query), recallTopic(bankId, threadId, text, query)]);
+    if (!data) return { topic, data: plain };
+    const seen = new Set((plain.results ?? []).map((r) => r.id));
+    const results = [...(plain.results ?? []), ...(data.results ?? []).filter((r) => !seen.has(r.id))];
+    return { topic, data: { ...plain, results, source_facts: { ...data.source_facts, ...plain.source_facts } } };
   }
 
   function queryFor(threadId: string, text: string): string {
@@ -389,17 +427,26 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     projectId: string | undefined,
     threadId: string,
     short: boolean,
+    topic: string | null,
   ) {
     const scope = noteScope(r, sourceFacts, projectId, threadId);
     // The thread already holds its own notes: 43% of the notes added in a live fortnight were such repeats.
-    if (scope === "foreign" || scope === "thread" || findSecretLike(r.text)) return false;
+    if (scope === "thread" || findSecretLike(r.text)) return false;
+    const score = r.scores?.reranker;
+    if (scope !== "project" && hasTopic(r, sourceFacts, topic)) return (score ?? 0) >= deps.cfg().minRerankerSameTopic;
+    if (scope === "foreign") return false;
     // A short message is searched with the thread's context, and that query drew only noise from outside the project.
     if (scope === "unscoped" && short) return false;
-    const score = r.scores?.reranker;
     if (score == null) return scope === "project";
     const bare = r.text.length < SHORT_NOTE_CHARS && !noteContext(r, sourceFacts);
     const c = deps.cfg();
     return score >= Math.max(c.minReranker, bare ? c.minRerankerShortNote : 0, scope === "unscoped" ? c.minRerankerNoProject : 0);
+  }
+
+  function topicFirst(notes: NonNullable<Recalled["results"]>, sourceFacts: Recalled["source_facts"], topic: string | null) {
+    if (!topic) return notes;
+    const rank = (r: (typeof notes)[number]) => (r.scores?.reranker ?? 0) + (hasTopic(r, sourceFacts, topic) ? TOPIC_BOOST : 0);
+    return [...notes].sort((a, b) => rank(b) - rank(a));
   }
 
   /** Text of the longest source fact of a short note, when it adds something. */
@@ -415,7 +462,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
 
   /** The recall part of a row's block, or null when it has none. Logs why not. */
   async function recallBlock(entry: QueuedRow) {
-    const text = visibleText(entry.content);
+    const text = visibleText(entry.content).replace(AUTOMATION_PREFIX, "");
     if (text.length < MIN_QUERY_CHARS) return null;
     const query = queryFor(entry.threadId, text);
     if (findSecretLike(query)) return null;
@@ -433,6 +480,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       return null;
     }
     let data: Awaited<ReturnType<typeof recallOnce>>;
+    let topic: string | null;
     let recallMs: number;
     const { bankId, showSources } = deps.cfg();
     try {
@@ -448,7 +496,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       }
       const recallStarted = Date.now();
       try {
-        data = await recallOnce(bankId, query);
+        ({ topic, data } = await recallBoth(bankId, entry.threadId, text, query));
       } catch (err) {
         if (!isServerDown(err)) {
           if (breaker.success()) bb.log.info("auto-recall: server back");
@@ -465,14 +513,15 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     const projectId = deps.facts.get(entry.threadId)?.projectId;
     const found = data.results ?? [];
     const short = text.length < deps.cfg().shortQueryChars;
-    const all = found.filter((r) => relevant(r, data.source_facts, projectId, entry.threadId, short));
+    const kept = found.filter((r) => relevant(r, data.source_facts, projectId, entry.threadId, short, topic));
+    const all = topicFirst(kept, data.source_facts, topic);
     const dropped = found.length - all.length;
     const unseen = all.filter((r) => !shown.has(entry.threadId, noteKey(r)));
     const repeats = all.length - unseen.length;
     const candidates = unseen.slice(0, AUTO_RECALL_MAX_RESULTS);
     if (candidates.length === 0) {
       const what = all.length === 0 ? "no memory found" : "no new memory";
-      bb.log.info(`auto-recall: ${what} ${kv({ ...who, query_chars: query.length, results: all.length, dropped, repeats, wait_ms: waitMs, recall_ms: recallMs })}`);
+      bb.log.info(`auto-recall: ${what} ${kv({ ...who, ...(topic ? { topic } : {}), query_chars: query.length, results: all.length, dropped, repeats, wait_ms: waitMs, recall_ms: recallMs })}`);
       return null;
     }
     const block = formatMemoryBlock(
@@ -495,7 +544,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       given,
       logAdded: (retries: number) =>
         bb.log.info(
-          `auto-recall: memory added ${kv({ ...who, ...(group > 1 ? { group } : {}), query_chars: query.length, results: block.shown, dropped, repeats, omitted: candidates.length - block.shown, block_chars: block.text.length, retries, wait_ms: waitMs, recall_ms: recallMs, total_ms: Date.now() - started })}`,
+          `auto-recall: memory added ${kv({ ...who, ...(topic ? { topic } : {}), ...(group > 1 ? { group } : {}), query_chars: query.length, results: block.shown, dropped, repeats, omitted: candidates.length - block.shown, block_chars: block.text.length, retries, wait_ms: waitMs, recall_ms: recallMs, total_ms: Date.now() - started })}`,
         ),
     };
   }
@@ -607,6 +656,11 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     const who = { thread: thread.id };
     if (!turn) {
       bb.log.debug(`auto-retain: no pending turn ${kv(who)}`);
+      return;
+    }
+    const skip = (deps.cfg().skipRetainPlugins ?? "").split(",").map((id) => id.trim());
+    if (thread.originPluginId && skip.includes(thread.originPluginId)) {
+      bb.log.info(`auto-retain: skipped ${kv({ ...who, reason: "plugin-thread", plugin: thread.originPluginId })}`);
       return;
     }
     // A child thread's opening is the brief its parent wrote: only the answer is worth keeping.

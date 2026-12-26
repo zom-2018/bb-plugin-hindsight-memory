@@ -1,0 +1,130 @@
+// Moments bb cannot see: a tool about to run, a failed run, a risky command, a compaction.
+// The Pi helper (pi/hindsight-moments.ts) catches them inside the agent and asks here.
+// All rules live on this side; the helper only follows them.
+import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import { withClient, type HindsightConnection } from "./hindsight-client";
+import { errorFields, kv } from "./log";
+import { formatMemoryBlock } from "./prompt";
+import { findSecretLike } from "./secret-guard";
+import { hasKind } from "./topics";
+
+const TIMEOUT_MS = 4000;
+const CARDS_TTL_MS = 60_000;
+const MAX_CARDS = 200;
+const MAX_CARD_CHARS = 1500;
+const MAX_NOTES = 3;
+const MAX_THREAD_NOTES = 12;
+const MAX_BLOCK_CHARS = 2000;
+const MIN_TYPED = 0.4;
+// A note with no kind (everything saved before 26 Dec 2026) must name the tool and score high.
+const MIN_UNTYPED = 0.7;
+
+/** Failures of these are ordinary work, not a wrong way to run a tool. */
+const ORDINARY = [
+  "grep", "rg", "ls", "cat", "cd", "find", "test", "[", "diff", "head", "tail", "sed", "awk", "echo", "printf", "which", "command", "type",
+  "true", "false", "sleep", "kill", "pkill", "pgrep", "mkdir", "cp", "mv", "rm", "touch", "wc", "sort", "jq", "for", "while", "if", "set",
+  "export", "source", "node", "python", "python3", "vitest", "pytest", "tsc", "npm", "npx", "pnpm", "cargo", "make",
+  "git", "curl", "ssh", "bash", "sh", "zsh",
+];
+
+const RISKY = [
+  { name: "rsync --delete", tool: "rsync", pattern: "\\brsync\\b[^\\n;|&]*\\s--del(ete)?\\b" },
+  { name: "rm -r", tool: "rm", pattern: "\\brm\\s+(-[a-z]*\\s+)*-[a-z]*r[a-z]*\\s+(?!/tmp/|\"?\\$?\\{?TMP)" },
+  { name: "git push --force", tool: "git", pattern: "\\bgit\\b[^\\n;|&]*\\bpush\\b[^\\n;|&]*\\s(--force(-with-lease)?|-f)\\b" },
+  { name: "git reset --hard", tool: "git", pattern: "\\bgit\\b[^\\n;|&]*\\b(reset\\s+--hard|clean\\s+-[a-z]*f)" },
+  { name: "docker volumes", tool: "docker", pattern: "\\bdocker\\b[^\\n;|&]*(\\bvolume\\s+(rm|prune)|\\bsystem\\s+prune|\\bdown\\b[^\\n;|&]*\\s(-v|--volumes)\\b)" },
+  { name: "sql delete", tool: "psql", pattern: "\\b(drop\\s+(table|database|schema)|truncate\\s+table|delete\\s+from)\\b" },
+  { name: "disk", tool: "dd", pattern: "\\b(mkfs\\S*|dd\\s+[^\\n]*of=/dev/|wipefs|fstrim)\\b" },
+  { name: "rollout", tool: "kubectl", pattern: "\\b(kubectl\\s+(delete|apply|rollout)|helm\\s+(upgrade|uninstall|rollback)|terraform\\s+(apply|destroy))\\b" },
+];
+
+export const momentsContract = defineRpcContract({
+  helperRules: {
+    input: z.object({ threadId: z.string().max(100) }).strict(),
+    output: z.object({
+      enabled: z.boolean(),
+      cards: z.array(z.object({ tool: z.string(), machine: z.string().nullable(), text: z.string() })),
+      ordinary: z.array(z.string()),
+      risky: z.array(z.object({ name: z.string(), tool: z.string(), pattern: z.string() })),
+    }),
+  },
+  recallMoment: {
+    input: z.object({
+      threadId: z.string().min(1).max(100),
+      moment: z.enum(["failed", "risky", "compact"]),
+      tool: z.string().max(100).optional(),
+      query: z.string().max(4000).optional(),
+    }).strict(),
+    output: z.object({ text: z.string().nullable() }),
+  },
+});
+
+type Card = { tool: string; machine: string | null; text: string };
+
+export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: boolean; bankId: string }; conn(): HindsightConnection }) {
+  let cached: { at: number; bankId: string; cards: Card[] } | null = null;
+  const conn = () => ({ ...deps.conn(), timeoutMs: TIMEOUT_MS });
+
+  async function cards(): Promise<Card[]> {
+    const { bankId } = deps.cfg();
+    if (cached?.bankId === bankId && Date.now() - cached.at < CARDS_TTL_MS) return cached.cards;
+    const data = await withClient(conn(), (client, signal) =>
+      client.listMemories(bankId, { tags: ["card:howto"], tagsMatch: "any_strict", limit: MAX_CARDS, signal }));
+    const found: Card[] = [];
+    for (const item of data.items as Array<{ text?: string; tags?: string[]; metadata?: Record<string, string> | null }>) {
+      const tool = item.tags?.find((t) => t.startsWith("tool:"))?.slice(5);
+      if (tool && item.text && !findSecretLike(item.text)) found.push({ tool, machine: item.metadata?.machine ?? null, text: item.text.slice(0, MAX_CARD_CHARS) });
+    }
+    cached = { at: Date.now(), bankId, cards: found };
+    return found;
+  }
+
+  type Note = { text: string; type?: string | null; tags?: string[] | null };
+
+  /** What this thread settled before its context was cut: read by document, so no search and no model. */
+  async function ownNotes(bankId: string, threadId: string): Promise<Note[]> {
+    const data = await withClient(conn(), (client, signal) => client.listMemories(bankId, { documentId: threadId, limit: 100, signal }));
+    return (data.items as Note[]).filter((n) => hasKind(n, ["state", "decision", "preference", "lesson", "howto"])).slice(0, MAX_THREAD_NOTES);
+  }
+
+  async function search(bankId: string, moment: "failed" | "risky", tool: string, query: string): Promise<Note[]> {
+    const data = await withClient(conn(), (client, signal) =>
+      client.recall(bankId, query.slice(0, 500), { budget: "low", maxTokens: 1024, includeEntities: false, signal }));
+    const kinds = moment === "failed" ? ["howto", "lesson"] : ["lesson", "preference"];
+    const names = (text: string) => tool !== "" && text.toLowerCase().includes(tool.toLowerCase());
+    return (data.results ?? []).filter((n) => {
+      const score = n.scores?.reranker ?? 0;
+      if (hasKind(n, kinds)) return score >= MIN_TYPED;
+      return moment === "failed" && score >= MIN_UNTYPED && names(n.text);
+    }).slice(0, MAX_NOTES);
+  }
+
+  bb.rpc.register(momentsContract, {
+    async helperRules() {
+      const rules = { enabled: deps.cfg().activeRecall, ordinary: ORDINARY, risky: RISKY };
+      if (!rules.enabled) return { ...rules, cards: [] };
+      try {
+        return { ...rules, cards: await cards() };
+      } catch (err) {
+        bb.log.warn(`moments: no run cards ${kv(errorFields(err))}`);
+        return { ...rules, cards: [] };
+      }
+    },
+    async recallMoment({ threadId, moment, tool = "", query = "" }) {
+      const { activeRecall, bankId } = deps.cfg();
+      if (!activeRecall || findSecretLike(query)) return { text: null };
+      const started = Date.now();
+      const who = { thread: threadId, moment };
+      try {
+        const found = moment === "compact" ? await ownNotes(bankId, threadId) : await search(bankId, moment, tool, query);
+        const notes = found.filter((n) => !findSecretLike(n.text));
+        bb.log.info(`moments: recalled ${kv({ ...who, results: notes.length, ms: Date.now() - started })}`);
+        return { text: notes.length > 0 ? formatMemoryBlock(notes, bankId, MAX_BLOCK_CHARS, moment).text : null };
+      } catch (err) {
+        bb.log.warn(`moments: failed ${kv({ ...who, ms: Date.now() - started, ...errorFields(err) })}`);
+        return { text: null };
+      }
+    },
+  });
+}

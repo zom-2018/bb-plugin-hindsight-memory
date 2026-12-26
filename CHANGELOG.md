@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0
+
+- Memory cards: every read from the bank and every write to it shows as a card in the thread, with what was asked and what came back, or what was sent and which facts were kept. Nothing of it reaches the model.
+- The Pi helper takes the machine's name from bb, so run cards match on macOS too, and knows `gog.exe`, `docker.cmd` and paths with backslashes.
+- A note saved with `hindsight_retain` gets a document of its own, `note:<id>`, and the facts carry `card_id` in their metadata.
+
 ## 0.9.0
 
 - Topics: a small decision model (`topicApiUrl`) names the topic of a message. Notes tagged with it rank higher and may come from another project.

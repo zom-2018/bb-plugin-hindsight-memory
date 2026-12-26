@@ -11,6 +11,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { HindsightError, withClient, type HindsightConnection } from "./lib/hindsight-client";
 import { DEFAULT_THRESHOLDS, registerAuto } from "./lib/auto";
+import { Cards } from "./lib/cards";
 import { errorFields, kv, originOf } from "./lib/log";
 import { registerMoments } from "./lib/moments";
 import { formatNoteLine } from "./lib/prompt";
@@ -35,6 +36,10 @@ type ToolError = { content: Array<{ type: "text"; text: string }>; isError: true
 function toolError(text: string): ToolError {
   return { content: [{ type: "text", text }], isError: true };
 }
+
+const KIND_NAMES: Record<(typeof KINDS)[number], string> = {
+  profile: "Обо мне", preference: "Предпочтение", decision: "Решение", state: "Состояние", reference: "Справка", howto: "Как запускать", lesson: "Урок",
+};
 
 /** One card per tool and machine, one state per thread; anything else is a note of its own. */
 function retainTarget(kind: (typeof KINDS)[number] | undefined, tool: string | undefined, threadId: string, machine = "unknown") {
@@ -142,6 +147,7 @@ export default async function plugin(bb: BbPluginApi) {
   // What bb told us about each thread. Tool calls carry only a thread id and a
   // project id, so retain learns the harness, machine and model from here.
   const facts = new FactsStore();
+  const cards = new Cards(bb, conn);
   const toolNames: string[] = [];
 
   // A failed call returns an isError result instead of throwing into the agent.
@@ -152,14 +158,19 @@ export default async function plugin(bb: BbPluginApi) {
     request: () => Promise<T>,
     format: (value: T) => string,
     outcome: (value: T) => Record<string, number>,
+    card?: { title: string; request: string; items(value: T): string[] },
   ) {
+    const show = (more: { items?: string[]; status?: "failed" }) =>
+      card && void cards.read(threadId, "here", { title: card.title, request: card.request, ...more });
     const started = Date.now();
     try {
       const value = await request();
       const text = format(value);
+      show({ items: card?.items(value) });
       bb.log.info(`tool ${tool}: ok ${kv({ thread: threadId, bank: bank(), ...outcome(value), ms: Date.now() - started })}`);
       return text;
     } catch (err) {
+      show({ status: "failed" });
       bb.log.warn(`tool ${tool}: failed ${kv({ thread: threadId, bank: bank(), ms: Date.now() - started, ...errorFields(err) })}`);
       const text = err instanceof HindsightError ? err.message : "hindsight-memory: неожиданная ошибка.";
       return toolError(text);
@@ -214,6 +225,7 @@ export default async function plugin(bb: BbPluginApi) {
             .slice(0, MAX_RESULTS)),
         (lines) => lines.join("\n") || "Нет результатов.",
         (lines) => ({ results: lines.length }),
+        { title: "Агент искал в памяти", request: args.query, items: (lines) => lines.map((l) => l.replace(/^- \[\w+\] /, "").replace(/ \(src: [^)]*\)$/, "")) },
       );
     },
   });
@@ -245,6 +257,7 @@ export default async function plugin(bb: BbPluginApi) {
             return text || "Пустой ответ.";
           },
           (data) => ({ answer_chars: data.text?.trim().length ?? 0 }),
+          { title: "Агент спросил память", request: args.query, items: (data) => (data.text?.trim() ? [data.text.trim()] : []) },
         );
       },
     });
@@ -277,19 +290,20 @@ export default async function plugin(bb: BbPluginApi) {
           "hindsight_retain",
           ctx.threadId,
           () =>
-            withClient(conn(), (client, signal) =>
+            cards.write(ctx.threadId, "here", { title: "Агент сохранил в память", request: args.content, note: args.kind ? KIND_NAMES[args.kind] : "" }, own.documentId, (card, documentId) => withClient(conn(), (client, signal) =>
               client.retain(bank(), args.content, {
                 context: args.context,
                 ...own,
+                documentId,
                 tags: [...(args.tags ?? []), ...own.tags, "source:bb"],
-                metadata,
+                metadata: { ...metadata, ...card },
                 observationScopes: "shared",
                 // Fact extraction takes 10-20 s on the server; the agent need not wait for it.
                 async: true,
                 signal,
               }),
               ctx.signal,
-            ),
+            )),
           () => `Принято в банк ${bank()}: факты извлекаются в фоне.`,
           (data) => ({ items_count: data.items_count ?? 0 }),
         );
@@ -316,8 +330,8 @@ export default async function plugin(bb: BbPluginApi) {
     .join("\n");
 
   const topics = new TopicModel(bb.log, () => live.topicApiUrl, conn);
-  const auto = registerAuto(bb, { cfg: () => live, conn, facts, topics });
-  registerMoments(bb, { cfg: () => live, conn });
+  const auto = registerAuto(bb, { cfg: () => live, conn, facts, topics, cards });
+  registerMoments(bb, { cfg: () => live, conn, machine: (threadId) => facts.get(threadId)?.machine, cards });
   settings.onChange((next, prev) => {
     live = next;
     const changed: Record<string, string | number | boolean> = {};

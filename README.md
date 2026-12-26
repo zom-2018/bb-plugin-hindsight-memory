@@ -219,6 +219,16 @@ show the note; the second try runs. A failed run gets notes about the tool. Afte
 compaction the thread's own decisions and state come back. The rules live in
 `lib/moments.ts`. With the plugin down the helper does nothing.
 
+## Memory cards
+
+Every read and write shows in the thread as a card under the message it belongs to:
+auto-recall, auto-reflect, the tools, the moments of the Pi helper and auto-retain. A
+read shows the request and the notes that came back, also when nothing did or the
+server failed. A write shows the text that was sent and, once the server has worked
+through it, the facts it kept. Facts of a write are found by `card_id` in their
+metadata. Cards live in the plugin's own database for 90 days; they are not messages
+and never reach the model. A thread shows its newest 200.
+
 ## Logs
 
 `bb plugin logs hindsight-memory` shows one line per action with its result:
@@ -262,6 +272,7 @@ settings line names a changed secret as `apiKey=set` or `unset`.
 - `lib/hindsight-client.ts`: HTTP client, timeout, cancel, error mapping.
 - `lib/breaker.ts`: stops auto-recall while the server is down.
 - `lib/topics.ts`: the topic of a message, topic and kind tags of a note.
+- `lib/cards.ts`, `lib/cards-contract.ts`, `lib/cards-ui.tsx`: memory cards: the record, the contract and the view.
 - `lib/moments.ts`: rules and searches for the Pi helper.
 - `pi/hindsight-moments.ts`: the Pi / Pi-Bolt extension that catches tool runs and compactions.
 - `lib/reflect.ts`: the auto-reflect query and its block.

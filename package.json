@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-hindsight-memory",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Shared Hindsight memory for bb agents: recall, reflect and optional retain over the Hindsight HTTP API.",
   "license": "MIT",
   "author": {
@@ -52,6 +52,7 @@
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.0.0",
     "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "better-sqlite3": "^12.0.0",
     "cron-parser": "^5.5.0",
     "hono": "^4.11.9",

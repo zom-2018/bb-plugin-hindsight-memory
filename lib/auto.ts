@@ -21,6 +21,7 @@ import { errorFields, kv } from "./log";
 import { MAX_BLOCK_CHARS, formatMemoryBlock, hasMemoryBlock, visibleText } from "./prompt";
 import { buildReflectQuery, formatReflectBlock } from "./reflect";
 import { noteScope, provenanceMetadata, sourceOf, type FactsStore } from "./provenance";
+import type { Cards, Head } from "./cards";
 import { findSecretLike } from "./secret-guard";
 import { ShownNotes, noteKey } from "./shown";
 import { FOCUS_KINDS, hasTopic, type TopicModel } from "./topics";
@@ -115,6 +116,8 @@ export interface AutoDeps {
   facts: FactsStore;
   /** Names the topic of a message. Without it the search knows no topics. */
   topics?: TopicModel;
+  /** Shows each read and write in the thread. */
+  cards: Cards;
   /** Limits on recalls per thread. Tests make them small; the plugin uses the defaults. */
   limits?: { perThread?: number; slotWaitMs?: number; breakerCooldownMs?: number; startupReflectMs?: number };
 }
@@ -134,6 +137,8 @@ interface Turn {
 type DispatchKind = "start-turn" | "join-turn";
 
 const PROCEED = { action: "proceed" } as const;
+const RECALL_CARD = { title: "Память к твоему сообщению" };
+const REFLECT_CARD = { title: "Сводка из памяти к началу треда" };
 
 function track<V>(map: Map<string, V>, key: string, value: V) {
   map.delete(key); // re-insert so the oldest key is evicted first
@@ -461,7 +466,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
   }
 
   /** The recall part of a row's block, or null when it has none. Logs why not. */
-  async function recallBlock(entry: QueuedRow) {
+  async function recallBlock(entry: QueuedRow, head: Promise<Head | null>) {
     const text = visibleText(entry.content).replace(AUTOMATION_PREFIX, "");
     if (text.length < MIN_QUERY_CHARS) return null;
     const query = queryFor(entry.threadId, text);
@@ -519,7 +524,9 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     const unseen = all.filter((r) => !shown.has(entry.threadId, noteKey(r)));
     const repeats = all.length - unseen.length;
     const candidates = unseen.slice(0, AUTO_RECALL_MAX_RESULTS);
+    const card = { ...RECALL_CARD, request: query, note: topic ? `Тема: ${topic}` : "" };
     if (candidates.length === 0) {
+      void deps.cards.read(entry.threadId, "next-user", all.length > 0 ? { ...card, note: "Найденное уже есть в этом треде" } : card, head);
       const what = all.length === 0 ? "no memory found" : "no new memory";
       bb.log.info(`auto-recall: ${what} ${kv({ ...who, ...(topic ? { topic } : {}), query_chars: query.length, results: all.length, dropped, repeats, wait_ms: waitMs, recall_ms: recallMs })}`);
       return null;
@@ -542,10 +549,12 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     return {
       text: block.text,
       given,
-      logAdded: (retries: number) =>
+      logAdded: (retries: number) => {
+        void deps.cards.read(entry.threadId, "next-user", { ...card, items: candidates.slice(0, block.shown).map((r) => r.text) }, head);
         bb.log.info(
           `auto-recall: memory added ${kv({ ...who, ...(topic ? { topic } : {}), ...(group > 1 ? { group } : {}), query_chars: query.length, results: block.shown, dropped, repeats, omitted: candidates.length - block.shown, block_chars: block.text.length, retries, wait_ms: waitMs, recall_ms: recallMs, total_ms: Date.now() - started })}`,
-        ),
+        );
+      },
     };
   }
 
@@ -564,8 +573,10 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     const attempt = deps.cfg().autoReflect ? startup.get(entry.threadId) : undefined;
     if (attempt && !attempt.rowId) attempt.rowId = entry.id;
     const first = attempt?.rowId === entry.id ? attempt : undefined;
+    const head = deps.cards.head(entry.threadId); // before the message goes out: the cards belong to it
     const [recall, summary] = await Promise.all([
-      deps.cfg().autoRecall ? recallBlock(entry).catch((err: unknown) => {
+      deps.cfg().autoRecall ? recallBlock(entry, head).catch((err: unknown) => {
+        void deps.cards.read(entry.threadId, "next-user", { ...RECALL_CARD, request: visibleText(entry.content), status: "failed" }, head);
         bb.log.warn(`auto-recall: failed ${kv({ thread: entry.threadId, row: entry.id, ms: Date.now() - started, ...errorFields(err) })}`);
         return null;
       }) : null,
@@ -573,6 +584,9 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     ]);
     const reflect = deps.cfg().autoReflect && first && startup.get(entry.threadId) === first ? summary : null;
     const text = [recall?.text, reflect].filter(Boolean).join("\n\n");
+    if (first && deps.cfg().autoReflect && !reflect) {
+      void deps.cards.read(entry.threadId, "next-user", { ...REFLECT_CARD, request: visibleText(entry.content), note: "Сводки нет: подходящего не нашлось или память не успела ответить" }, head);
+    }
     if (!text) {
       if (first && startup.get(entry.threadId) === first && deps.cfg().autoReflect) await warnNoStartupMemory(entry.threadId);
       return;
@@ -587,6 +601,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     }
     recall?.logAdded(retries);
     if (reflect) {
+      const summaryText = reflect.split("\n").slice(2, -1).join("\n");
+      void deps.cards.read(entry.threadId, "next-user", { ...REFLECT_CARD, request: visibleText(entry.content), items: [summaryText] }, head);
       bb.log.info(`auto-reflect: added ${kv({ thread: entry.threadId, row: entry.id, block_chars: reflect.length, retries, wait_ms: Date.now() - started })}`);
     }
   }
@@ -696,13 +712,13 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       reasoning: turn.reasoning,
     });
     try {
-      await withClient(deps.conn(), (client, signal) =>
+      await deps.cards.write(thread.id, "answer", { title: "Ход треда сохранён в память", request: content }, thread.id, (card) => withClient(deps.conn(), (client, signal) =>
         client.retain(deps.cfg().bankId, content, {
           documentId: thread.id,
           updateMode: "append",
           context: "bb thread",
           tags: ["source:bb", "auto"],
-          metadata,
+          metadata: { ...metadata, ...card },
           // One shared pool of observations: the origin stays on the raw facts.
           observationScopes: "shared",
           // The bank's dialogue extraction rules: fewest facts, final outcome only.
@@ -710,7 +726,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
           async: true,
           signal,
         }),
-      );
+      ));
       bb.log.info(
         `auto-retain: saved ${kv({ ...who, harness: thread.providerId, ...(followUp ? { follow_up: true } : {}), chars: content.length, user_chars: userPart.length, steers: steers.length, answer_chars: answerPart.length, ms: Date.now() - started })}`,
       );

@@ -130,7 +130,7 @@ describe("hindsight_retain with a kind", () => {
     expect(card).toMatchObject({ document_id: "howto:Test host:gog", update_mode: "replace", strategy: "card" });
     expect(card.tags).toEqual(expect.arrayContaining(["kind:howto", "card:howto", "tool:gog"]));
     expect(state).toMatchObject({ document_id: "state:thread-1", update_mode: "replace" });
-    expect(lesson.document_id).toBeUndefined();
+    expect(lesson.document_id).toMatch(/^note:/);
     expect(lesson.tags).toContain("kind:lesson");
   });
 

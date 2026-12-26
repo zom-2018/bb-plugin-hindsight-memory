@@ -3,6 +3,7 @@
 // All rules live on this side; the helper only follows them.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import type { Cards } from "./cards";
 import { withClient, type HindsightConnection } from "./hindsight-client";
 import { errorFields, kv } from "./log";
 import { formatMemoryBlock } from "./prompt";
@@ -44,6 +45,8 @@ export const momentsContract = defineRpcContract({
     input: z.object({ threadId: z.string().max(100) }).strict(),
     output: z.object({
       enabled: z.boolean(),
+      /** Name of the thread's machine in bb, the one run cards carry. Not always the machine's own host name. */
+      machine: z.string().nullable(),
       cards: z.array(z.object({ tool: z.string(), machine: z.string().nullable(), text: z.string() })),
       ordinary: z.array(z.string()),
       risky: z.array(z.object({ name: z.string(), tool: z.string(), pattern: z.string() })),
@@ -52,7 +55,8 @@ export const momentsContract = defineRpcContract({
   recallMoment: {
     input: z.object({
       threadId: z.string().min(1).max(100),
-      moment: z.enum(["failed", "risky", "compact"]),
+      /** `card`: the helper shows the run card it has from the rules; nothing is searched, the thread only shows it. */
+      moment: z.enum(["failed", "risky", "compact", "card"]),
       tool: z.string().max(100).optional(),
       query: z.string().max(4000).optional(),
     }).strict(),
@@ -60,9 +64,16 @@ export const momentsContract = defineRpcContract({
   },
 });
 
+const TITLES = {
+  failed: "Память после ошибки команды",
+  risky: "Память перед рискованной командой",
+  compact: "Память после сжатия контекста",
+  card: "Карточка запуска из памяти",
+};
+
 type Card = { tool: string; machine: string | null; text: string };
 
-export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: boolean; bankId: string }; conn(): HindsightConnection }) {
+export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: boolean; bankId: string }; conn(): HindsightConnection; machine(threadId: string): string | undefined; cards: Cards }) {
   let cached: { at: number; bankId: string; cards: Card[] } | null = null;
   const conn = () => ({ ...deps.conn(), timeoutMs: TIMEOUT_MS });
 
@@ -103,8 +114,8 @@ export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: 
   }
 
   bb.rpc.register(momentsContract, {
-    async helperRules() {
-      const rules = { enabled: deps.cfg().activeRecall, ordinary: ORDINARY, risky: RISKY };
+    async helperRules({ threadId }) {
+      const rules = { enabled: deps.cfg().activeRecall, machine: deps.machine(threadId) ?? null, ordinary: ORDINARY, risky: RISKY };
       if (!rules.enabled) return { ...rules, cards: [] };
       try {
         return { ...rules, cards: await cards() };
@@ -118,12 +129,20 @@ export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: 
       if (!activeRecall || findSecretLike(query)) return { text: null };
       const started = Date.now();
       const who = { thread: threadId, moment };
+      const card = { title: TITLES[moment], request: query || tool || "Решения и состояние этого треда" };
+      if (moment === "card") {
+        const texts = (await cards().catch(() => [])).filter((c) => c.tool === tool).map((c) => c.text);
+        await deps.cards.read(threadId, "here", { ...card, items: texts });
+        return { text: null };
+      }
       try {
         const found = moment === "compact" ? await ownNotes(bankId, threadId) : await search(bankId, moment, tool, query);
         const notes = found.filter((n) => !findSecretLike(n.text));
+        void deps.cards.read(threadId, "here", { ...card, items: notes.map((n) => n.text) });
         bb.log.info(`moments: recalled ${kv({ ...who, results: notes.length, ms: Date.now() - started })}`);
         return { text: notes.length > 0 ? formatMemoryBlock(notes, bankId, MAX_BLOCK_CHARS, moment).text : null };
       } catch (err) {
+        void deps.cards.read(threadId, "here", { ...card, status: "failed" });
         bb.log.warn(`moments: failed ${kv({ ...who, ms: Date.now() - started, ...errorFields(err) })}`);
         return { text: null };
       }

@@ -73,6 +73,7 @@ describe("hindsight_retain: shared scopes and provenance metadata", () => {
     );
 
     expect(mock.requests[0].body.items[0].metadata).toEqual({
+      card_id: expect.any(String),
       harness: "unknown",
       thread_id: "thread-A",
       project_id: "proj-A",
@@ -91,6 +92,7 @@ describe("hindsight_retain: shared scopes and provenance metadata", () => {
     );
 
     expect(mock.requests[0].body.items[0].metadata).toEqual({
+      card_id: expect.any(String),
       harness: "claude-code",
       machine: "devbox",
       project_id: "proj-9",
@@ -185,6 +187,7 @@ describe("auto-retain: shared scopes and provenance metadata", () => {
     expect(item.observation_scopes).toBe("shared");
     expect(item.tags).toEqual(expect.arrayContaining(["source:bb", "auto"]));
     expect(item.metadata).toEqual({
+      card_id: expect.any(String),
       harness: "pi-bolt",
       machine: "exec-host",
       project_id: "proj-9",

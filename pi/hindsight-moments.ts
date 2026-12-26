@@ -11,6 +11,7 @@
 
 interface Rules {
   enabled: boolean;
+  machine?: string | null;
   cards: Array<{ tool: string; machine: string | null; text: string }>;
   ordinary: string[];
   risky: Array<{ name: string; tool: string; pattern: string }>;
@@ -32,12 +33,14 @@ export function commandsOf(line: string): string[] {
   const names = line.split(/[;&|\n(){}`'"]+/).map((part) => {
     let rest = part.trim();
     while (PREFIX.test(rest)) rest = rest.replace(PREFIX, "");
-    return rest.match(/^[\w./~+-]+/)?.[0].split("/").at(-1) ?? "";
+    const name = rest.match(/^[\w.:\\/~+-]+/)?.[0].split(/[\\/]/).at(-1) ?? "";
+    const windows = name.match(/^(.+)\.(?:exe|cmd|bat|ps1)$/i); // Windows ignores the case of a file name
+    return windows ? windows[1].toLowerCase() : name;
   });
   return [...new Set(names.filter(Boolean))];
 }
 
-export function registerHelper(pi: Pi, ask: Ask, threadId: string, machine = "") {
+export function registerHelper(pi: Pi, ask: Ask, threadId: string) {
   let rules: { at: number; value: Promise<Rules | null> } | null = null;
   const stopped = new Set<string>(); // cards and risks already shown since the last compaction
   const failed = new Set<string>();
@@ -50,7 +53,7 @@ export function registerHelper(pi: Pi, ask: Ask, threadId: string, machine = "")
     return rules.value;
   }
 
-  async function recall(moment: "failed" | "risky" | "compact", tool?: string, query?: string): Promise<string | null> {
+  async function recall(moment: "failed" | "risky" | "compact" | "card", tool?: string, query?: string): Promise<string | null> {
     try {
       return ((await ask("recallMoment", { threadId, moment, ...(tool ? { tool } : {}), ...(query ? { query: query.slice(0, 4000) } : {}) })) as { text: string | null }).text;
     } catch {
@@ -76,7 +79,8 @@ export function registerHelper(pi: Pi, ask: Ask, threadId: string, machine = "")
       stopped.add(mark);
       if (context().includes(mark)) continue; // the agent was restarted, its context already has the card
       const cards = r.cards.filter((c) => c.tool === tool);
-      const here = cards.filter((c) => c.machine === machine);
+      const here = cards.filter((c) => c.machine === r.machine);
+      void recall("card", tool, command); // only so that the thread shows it
       for (const c of here.length > 0 ? here : cards) shown.push(`${mark}${c.machine ? ` машина: ${c.machine}` : ""}\n${c.text}`);
     }
     for (const risk of r.risky) {
@@ -120,10 +124,9 @@ export function registerHelper(pi: Pi, ask: Ask, threadId: string, machine = "")
   });
 }
 
-export default async function hindsightMoments(pi: Pi) {
+export default function hindsightMoments(pi: Pi) {
   const { BB_SERVER_URL: server, BB_THREAD_ID: threadId, BB_THREAD_TOKEN: token } = process.env;
   if (!server || !threadId) return;
-  const { hostname } = await import("node:os");
   registerHelper(pi, async (method, input) => {
     const response = await fetch(`${server.replace(/\/+$/, "")}/api/v1/plugins/hindsight-memory/rpc/${method}`, {
       method: "POST",
@@ -134,5 +137,5 @@ export default async function hindsightMoments(pi: Pi) {
     const body = (await response.json()) as { ok: boolean; result?: unknown };
     if (!body.ok) throw new Error(`rpc ${method}: ${response.status}`);
     return body.result;
-  }, threadId, hostname());
+  }, threadId);
 }

@@ -36,6 +36,7 @@ describe("commandsOf", () => {
     ["ssh -o BatchMode=yes bb-linux 'export A=1; gog auth list'", ["ssh", "export", "gog"]],
     ["sudo timeout 30 docker ps", ["docker"]],
     ["echo $(date)", ["echo", "date"]],
+    ["C:\\tools\\gog.exe gmail && C:/bin/Docker.CMD ps", ["gog", "docker"]],
   ])("%s", (command, expected) => {
     expect(commandsOf(command)).toEqual(expect.arrayContaining(expected));
   });
@@ -49,6 +50,14 @@ describe("Pi helper", () => {
     expect(await h.call("ls -la")).toBeUndefined();
     const seen = helper(null, RULES, "[карточка запуска: gog]");
     expect(await seen.call("gog gmail search")).toBeUndefined();
+  });
+
+  it("shows the card of the thread's own machine when there is one", async () => {
+    const cards = [{ tool: "gog", machine: "Mac", text: "на маке" }, { tool: "gog", machine: "nuc", text: "на нуке" }];
+    const mac = await helper(null, { ...RULES, machine: "Mac", cards }).call("gog gmail");
+    expect(mac.reason).toContain("на маке");
+    expect(mac.reason).not.toContain("на нуке");
+    expect((await helper(null, { ...RULES, machine: "win", cards }).call("gog gmail")).reason).toContain("машина: nuc");
   });
 
   it("stops a risky command once, and only when memory has a lesson", async () => {

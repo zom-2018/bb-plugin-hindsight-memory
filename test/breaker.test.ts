@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createFakePluginHost, type FakePluginHarness } from "@get-bb/plugin-sdk/testing";
 import { DEFAULT_THRESHOLDS, registerAuto } from "../lib/auto";
+import { Cards } from "../lib/cards";
 import { FactsStore } from "../lib/provenance";
 import { BANK, dispatchCtx, queuedUs, runHook, startMockApi, textBlock, type MockApi } from "./helpers";
 
@@ -36,6 +37,7 @@ function load(opts: { apiUrl?: string; perThread?: number; cooldownMs?: number }
   registerAuto(bb, {
     cfg: () => ({ autoRecall: true, autoRetain: false, showSources: false, bankId: BANK, ...DEFAULT_THRESHOLDS }),
     conn: () => ({ apiUrl: opts.apiUrl ?? mock.url, bankId: BANK, apiKey: "", timeoutMs: 60000 }),
+    cards: new Cards(bb, () => ({ apiUrl: opts.apiUrl ?? mock.url, bankId: BANK, apiKey: "", timeoutMs: 60000 })),
     facts,
     limits: { perThread: opts.perThread, breakerCooldownMs: opts.cooldownMs ?? 60_000 },
   });

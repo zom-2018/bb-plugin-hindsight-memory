@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BANK, createLoader, startMockApi, type MockApi } from "./helpers";
+import { BANK, configureAgent, createLoader, startMockApi, type MockApi } from "./helpers";
 
 const loader = createLoader();
 let mock: MockApi;
@@ -21,9 +21,10 @@ describe("moments of the Pi helper", () => {
       { id: "2", text: "PASSWORD=Qwerty12345!", tags: ["card:howto", "tool:bad"], metadata: {} },
     ] } : {} }));
     const harness = await load();
+    await configureAgent(harness, { thread: { id: "t" }, host: { name: "Mac" } } as never);
     const rules = await harness.behavior.callRpc("helperRules", { threadId: "t" }) as any;
     expect(rules.cards).toEqual([{ tool: "gog", machine: "nuc", text: "gog: команда" }]);
-    expect(rules.enabled).toBe(true);
+    expect(rules).toMatchObject({ enabled: true, machine: "Mac" });
     const risky = (cmd: string) => rules.risky.some((p: { pattern: string }) => new RegExp(p.pattern, "i").test(cmd));
     expect(["rsync -a --delete /a/ /", "git push --force", "docker volume rm x", "rm -rf ~/src"].map(risky)).toEqual([true, true, true, true]);
     expect(["git push", "rsync -a a b", "rm file.txt", "git status"].map(risky)).toEqual([false, false, false, false]);

@@ -1,5 +1,6 @@
 import { definePluginApp, useRealtime, useRealtimeConnectionState, useSdk } from "@get-bb/plugin-sdk/app";
 import { useEffect, useState } from "react";
+import { MemoryCards } from "./lib/cards-ui";
 
 function StartupWarning({ threadId }: { threadId: string }) {
   const sdk = useSdk();
@@ -48,5 +49,9 @@ export default definePluginApp((app) => {
   app.slots.experimental_threadHeaderRow({
     id: "startup-memory-warning",
     component: ({ threadId }) => <StartupWarning key={threadId} threadId={threadId} />,
+  });
+  app.slots.experimental_messageMetadata({
+    id: "memory-cards",
+    component: ({ message }) => <MemoryCards threadId={message.threadId} messageSeq={message.messageSeq} />,
   });
 });

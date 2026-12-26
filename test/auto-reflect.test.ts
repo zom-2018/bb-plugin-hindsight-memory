@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakePluginHost, makeThreadResponse, type FakePluginHarness } from "@get-bb/plugin-sdk/testing";
 import { DEFAULT_THRESHOLDS, registerAuto } from "../lib/auto";
+import { Cards } from "../lib/cards";
 import { FactsStore } from "../lib/provenance";
 import {
   BANK,
@@ -98,6 +99,7 @@ describe("auto-reflect", () => {
     registerAuto(bb, {
       cfg: () => ({ ...DEFAULT_THRESHOLDS, bankId: BANK, autoRecall: false, autoRetain: false, autoReflect: true, showSources: false }),
       conn: () => ({ apiUrl: mock.url, bankId: BANK, apiKey: "", timeoutMs: 1000 }),
+      cards: new Cards(bb, () => ({ apiUrl: mock.url, bankId: BANK, apiKey: "", timeoutMs: 1000 })),
       facts: new FactsStore(),
       limits: { startupReflectMs: 50 },
     });

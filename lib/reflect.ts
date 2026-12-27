@@ -1,7 +1,7 @@
 // The summary a new thread starts with: what the bank knows about its first message.
 //
-// The server's own reflect took 28 s in the middle case and more than a minute at times, and from 22 to 27 December
-// 2026 it gave nothing. Here one model reads the notes recall has found anyway and writes it in 2-4 s.
+// The server's own reflect took 28 s in the middle case and up to two minutes, and gave a summary in 351 of
+// 617 tries. Here one model reads the notes recall has found anyway and writes it in 2-4 s.
 import { neutralise } from "./prompt";
 import { findSecretLike } from "./secret-guard";
 

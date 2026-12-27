@@ -3,7 +3,7 @@
 ## 0.17.0
 
 - The first message of a new thread gets a short summary instead of single notes (`autoReflect`, `briefModel`). One model writes it from up to 50 notes that recall finds, with a second search by kinds for what was decided and where things stopped. Every point must name its notes; the plugin shows the days they were saved and drops a point that names none. When there is nothing to say or the model fails, the picked notes go out as usual. On 48 first messages of real threads 33 got a summary, 20 of those both checking models called needed and 1 off the subject; the model took 2.5 s in the middle case. About one point in nine was not exact, so the block says to check facts.
-- The server's reflect no longer runs at the start of a thread: 28 s in the middle case, 90 s at most, and not one summary from 22 to 27 December. `autoReflectApiUrl` is gone; the `hindsight_reflect` tool stays.
+- The server's reflect no longer runs at the start of a thread: 28 s in the middle case, 90 s at most, and in four weeks 351 summaries out of 617 tries. `autoReflectApiUrl` is gone; the `hindsight_reflect` tool stays.
 - `showCards` hides the memory cards under messages. They are still recorded, so switching them on again shows the earlier ones.
 
 ## 0.16.0

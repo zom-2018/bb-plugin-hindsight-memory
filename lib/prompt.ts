@@ -43,7 +43,7 @@ export function formatNoteLine(
 /** The block is part of the message, so it stays in the thread's context. Keep it small. */
 export const MAX_BLOCK_CHARS = 3000;
 const LEFT_OUT_RESERVE = 100;
-const BRIEF_CHARS = 160;
+const BRIEF_CHARS = 300; // at 160 a live test cut a command in half; the median note is 450
 
 /**
  * The agent-only block for one message. Notes are in rank order and the lowest

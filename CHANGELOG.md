@@ -2,7 +2,7 @@
 
 ## 0.14.0
 
-- Auto-recall can let language models pick the notes (`judgeApiUrl`, `judgeApiKey`, `judgeModels`). They get up to 30 found notes as one list, from every project, with the thread title and the end of the last answer, and choose at most 5 each. A note all models chose is shown whole; one that only some chose is cut to one line. On 100 new messages labelled by two other models, a note both labels call useful reached 35 messages instead of 15. 62% of the notes shown whole were useful, against 20% before. It takes about 1.3 s more.
+- Auto-recall can let language models pick the notes (`judgeApiUrl`, `judgeApiKey`, `judgeModels`). They get up to 30 found notes as one list, from every project, with the thread title and the end of the last answer, and choose at most 5 each. A note all models chose is shown whole; one that only some chose is cut to 300 characters. On 100 new messages labelled by two other models, a note both labels call useful reached 35 messages instead of 15. 62% of the notes shown whole were useful, against 20% before. It takes about 1.3 s more.
 - With these models on, notes under 80 characters are left out: of 292 such notes 3 were useful.
 - If one model fails, the other decides; if all fail, the floors and the decision model of 0.13.0 do.
 

@@ -44,8 +44,8 @@ const asked = () => mock.requests.filter((r) => r.path.endsWith("/chat/completio
 describe("auto-recall with a list judge", () => {
   it("shows a note both models chose whole, a disputed one as a line, and the rest not at all", async () => {
     serve([
-      { id: "a", text: `Общая заметка ${LONG} ${LONG} конец-общей` },
-      { id: "b", text: `Спорная заметка ${LONG} ${LONG} конец-спорной` },
+      { id: "a", text: `Общая заметка ${LONG} ${LONG} ${LONG} ${LONG} конец-общей` },
+      { id: "b", text: `Спорная заметка ${LONG} ${LONG} ${LONG} ${LONG} конец-спорной` },
       { id: "c", text: `Лишняя заметка ${LONG}`, reranker: 0.99 },
     ], { one: ["Общая"], two: ["Спорная", "Общая"] });
     const harness = await load();
@@ -84,7 +84,7 @@ describe("auto-recall with a list judge", () => {
   });
 
   it("gives a note in full later when it was only a line before, and never twice", async () => {
-    const notes = [{ id: "a", text: `Заметка ${LONG} ${LONG} конец` }];
+    const notes = [{ id: "a", text: `Заметка ${LONG} ${LONG} ${LONG} ${LONG} конец` }];
     const harness = await load();
     serve(notes, { one: ["Заметка"], two: [] });
     await send(harness, "Первый вопрос про резервное копирование");

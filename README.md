@@ -124,7 +124,7 @@ tools when you need to search across projects.
 notes instead of the project rule and the floors above. Each gets up to 30 found notes of any
 project as one list, with the thread title, the end of the last answer and the message, and
 chooses at most 5, often none. A note all of them chose is shown whole, a note
-only some chose is cut to 160 characters. Notes under 80 characters are never offered.
+only some chose is cut to 300 characters. Notes under 80 characters are never offered.
 A model has 4 s; without its vote the others decide, and without any vote the rules above do.
 This sends the message and the found notes to that API, so choose one you trust with the
 whole bank. Requests use `reasoning_effort: "none"`.

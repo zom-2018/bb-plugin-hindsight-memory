@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.0
+
+- The first message of a new thread gets a short summary instead of single notes (`autoReflect`, `briefModel`). One model writes it from up to 50 notes that recall finds, with a second search by kinds for what was decided and where things stopped. Every point must name its notes; the plugin shows the days they were saved and drops a point that names none. When there is nothing to say or the model fails, the picked notes go out as usual. On 48 first messages of real threads 33 got a summary, 20 of those both checking models called needed and 1 off the subject; the model took 2.5 s in the middle case. About one point in nine was not exact, so the block says to check facts.
+- The server's reflect no longer runs at the start of a thread: 28 s in the middle case, 90 s at most, and not one summary from 22 to 27 December. `autoReflectApiUrl` is gone; the `hindsight_reflect` tool stays.
+- `showCards` hides the memory cards under messages. They are still recorded, so switching them on again shows the earlier ones.
+
 ## 0.16.0
 
 - The judges first name what the assistant has to do after the message, then pick the notes for that. "1 is done, add 2-4" found nothing before: nobody had said what 2-4 are. On the 100 labelled messages a note both labels call useful now reaches 41 of 49 messages instead of 35; the share of useful ones among notes shown whole goes from 62% to 56%, and an answer takes about 0.3 s longer. A rule to take only the later of two contradicting notes was tried and dropped: one model then picked nothing.

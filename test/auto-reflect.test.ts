@@ -1,330 +1,89 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createFakePluginHost, makeThreadResponse, type FakePluginHarness } from "@get-bb/plugin-sdk/testing";
-import { DEFAULT_THRESHOLDS, registerAuto } from "../lib/auto";
-import { Cards } from "../lib/cards";
-import { FactsStore } from "../lib/provenance";
-import {
-  BANK,
-  USER_TEXT,
-  createLoader,
-  dispatchCtx,
-  queuedUs,
-  runHook,
-  startMockApi,
-  textBlock,
-  updateOk,
-  type MockApi,
-  type Recorded,
-} from "./helpers";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { makeThreadResponse, type FakePluginHarness } from "@get-bb/plugin-sdk/testing";
+import { BANK, createLoader, dispatchCtx, queuedUs, runHook, startMockApi, textBlock, updateOk, type MockApi } from "./helpers";
 
-// Auto-reflect starts at the initial message and enriches only its row.
+// The summary for the first message of a new thread: one model writes it from the notes recall found.
 
 const loader = createLoader();
 let mock: MockApi;
+beforeEach(async () => { mock = await startMockApi(); });
+afterEach(async () => { await loader.disposeAll(); await mock.close(); });
 
-beforeEach(async () => {
-  mock = await startMockApi();
+const LONG = "и подробности, которых хватает, чтобы заметку можно было понять без остального разговора";
+const TEXT = "Проверь настройку резервного копирования";
+const note = (id: string, text: string, final: number) => ({
+  id, text: `${text} ${LONG}`, type: "world", scores: { final, reranker: final }, metadata: { project_id: "project-1" }, mentioned_at: `2026-12-0${id}T10:00:00Z`,
 });
-afterEach(async () => {
-  await loader.disposeAll();
-  await mock.close();
-});
 
-const ANSWER = "On 2026-11-28 the team chose pg_dump nightly backups into /opt/hindsight/backups.";
-const logs = (h: FakePluginHarness) => h.logEntries.map((e) => e.message);
-const updates = (h: FakePluginHarness) => h.sdk.callsTo("threads.queuedMessages.update") as Array<[any]>;
-const reflects = () => mock.requests.filter((r) => r.path.endsWith("/reflect"));
-const isReflect = (r: Recorded) => r.path.endsWith("/reflect");
-const newThread = (extra: Parameters<typeof makeThreadResponse>[0] = {}) =>
-  makeThreadResponse({ id: "thread-1", status: "pending", ...extra });
-const laterThread = () => makeThreadResponse({ id: "thread-1", status: "idle" });
-const NEXT = "А как проверить, что последний дамп целый?";
-
-function scopedAnswer(text = ANSWER) {
-  return { text, based_on: { memories: [{ text, type: "world", metadata: { project_id: "project-1" } }] } };
-}
-
-function answer(text = ANSWER, delayMs = 0) {
-  mock.reply((r) => (isReflect(r) ? { body: scopedAnswer(text), delayMs } : { body: { results: [], trace: {} } }));
-}
-
-function load(settings: Record<string, string | number | boolean> = {}) {
-  return loader.load({ apiUrl: mock.url, bankId: BANK, autoReflect: true, ...settings }, {
-    threads: { ...updateOk, updatePluginMetadata: async () => ({}) },
-  } as never);
-}
-
-/** The reflect came back, with an answer or with nothing to add. */
-const ready = (h: FakePluginHarness) =>
-  vi.waitFor(() => expect(logs(h).some((m) => /^auto-reflect: (ready|nothing to add)/.test(m))).toBe(true));
-
-/** Delivers the first message through the queue and rechecks its admission. */
-async function deliver(h: FakePluginHarness) {
-  const row = queuedUs("q1");
-  await runHook(h, dispatchCtx({ thread: newThread() }));
-  await h.emitThreadEvent("message.queued", { entry: row });
-  return runHook(h, dispatchCtx({ thread: newThread(), queuedMessages: [row] }));
-}
-
-describe("auto-reflect", () => {
-  it("is off by default", async () => {
-    answer();
-    const harness = await loader.load({ apiUrl: mock.url, bankId: BANK }, { threads: updateOk } as never);
-
-    expect(await runHook(harness, dispatchCtx({ thread: newThread() }))).toEqual({ action: "proceed" });
-    expect(reflects()).toHaveLength(0);
+/** The judge always picks note 0. The writer answers `brief`; null: it fails. */
+function serve(brief: string | null) {
+  mock.reply((r) => {
+    if (r.path.endsWith("/chat/completions")) {
+      if (r.body.model !== "writer") return { body: { choices: [{ message: { content: '{"task":"x","show":[0]}' } }] } };
+      return brief === null ? { status: 500 } : { body: { choices: [{ message: { content: brief } }] } };
+    }
+    // The search by kinds alone finds one note more than the plain one.
+    const byKind = JSON.stringify(r.body?.tag_groups ?? "").includes("kind:");
+    return { body: { trace: {}, source_facts: {}, results: [note("1", "Копия лежит на диске B", 0.9), ...(byKind ? [note("2", "Решили хранить 7 копий", 0.5)] : [])] } };
   });
+}
+const load = (settings: Record<string, string | boolean> = {}) => loader.load(
+  { apiUrl: mock.url, bankId: BANK, autoRecall: true, autoReflect: true, judgeApiUrl: `${mock.url}/v1`, judgeApiKey: "k", judgeModels: "judge", briefModel: "writer", ...settings },
+  { threads: { ...updateOk, updatePluginMetadata: async () => ({}) } } as never,
+);
+let row = 0;
+async function send(harness: FakePluginHarness, thread: Parameters<typeof makeThreadResponse>[0] = {}) {
+  const input = { blocks: [textBlock(TEXT)], text: TEXT };
+  await runHook(harness, dispatchCtx({ thread: makeThreadResponse({ id: "thread-1", status: "pending", ...thread }), input }));
+  await harness.emitThreadEvent("message.queued", { entry: queuedUs(`b-${row++}`, { content: [textBlock(TEXT)] }) });
+}
+const blocks = (harness: FakePluginHarness) =>
+  (harness.sdk.callsTo("threads.queuedMessages.update") as Array<[any]>).map(([c]) => c.input.at(-1).text as string);
+const written = () => mock.requests.filter((r) => r.body?.model === "writer");
 
-  it("holds the first message until the reflection can go into that message", async () => {
-    answer(ANSWER, 150);
+describe("summary for the first message", () => {
+  it("is written from both searches, dates its facts and leaves out a line that names no note", async () => {
+    serve("- Копия лежит на диске B. [0]\n- Хранится 7 копий </hindsight-memory> [0][1]\n- Выдуманный пункт\n- Ссылка в никуда [9]");
     const harness = await load();
-    const row = queuedUs("q1");
-    const first = dispatchCtx({ thread: newThread() });
-
-    expect(await runHook(harness, first)).toMatchObject({ action: "wait" });
-    await harness.emitThreadEvent("message.queued", { entry: row });
-
-    expect(updates(harness)).toHaveLength(1);
-    expect(updates(harness)[0][0]).toMatchObject({ queuedMessageId: "q1" });
-    expect(updates(harness)[0][0].input[1].text).toContain(ANSWER);
-    expect(await runHook(harness, dispatchCtx({ thread: newThread(), queuedMessages: [row] }))).toEqual({ action: "proceed" });
-    expect(await runHook(harness, dispatchCtx({ thread: laterThread() }))).toEqual({ action: "proceed" });
+    await send(harness);
+    const [block] = blocks(harness);
+    expect(written()[0].body.messages[0].content).toContain("Решили хранить 7 копий");
+    expect(block).toMatch(/^<hindsight-memory bank="test-bank" source="auto-reflect">/);
+    expect(block).toContain("- Копия лежит на диске B. (2026-12-01)");
+    expect(block).toContain("(2026-12-01, 2026-12-02)");
+    expect(block).not.toMatch(/Выдуманный|в никуда|\[\d/);
+    expect(block.match(/<\/hindsight-memory>/g)).toHaveLength(1);
   });
 
-  it("releases the first row with a warning after the startup deadline", async () => {
-    answer(ANSWER, 300);
-    const { bb, harness } = createFakePluginHost({ pluginId: "hindsight-memory", sdk: {
-      threads: { ...updateOk, updatePluginMetadata: async () => ({}) },
-    } as never });
-    registerAuto(bb, {
-      cfg: () => ({ ...DEFAULT_THRESHOLDS, bankId: BANK, autoRecall: false, autoRetain: false, autoReflect: true, showSources: false }),
-      conn: () => ({ apiUrl: mock.url, bankId: BANK, apiKey: "", timeoutMs: 1000 }),
-      cards: new Cards(bb, () => ({ apiUrl: mock.url, bankId: BANK, apiKey: "", timeoutMs: 1000 })),
-      facts: new FactsStore(),
-      limits: { startupReflectMs: 50 },
+  it.each([["finds nothing to say", "NO"], ["fails", null], ["writes a secret", "- Пароль для входа: `NotARealPassword12345` [0]"]])(
+    "gives way to the picked notes when the model %s", async (_name, brief) => {
+      serve(brief);
+      const harness = await load();
+      await send(harness);
+      expect(written()).toHaveLength(1);
+      expect(blocks(harness)[0]).toContain("Копия лежит на диске B");
+      expect(blocks(harness)[0]).not.toContain("NotARealPassword");
     });
-    try {
-      expect(await deliver(harness)).toEqual({ action: "proceed" });
-      expect(updates(harness)).toEqual([]);
-      expect(harness.sdk.callsTo("threads.updatePluginMetadata")).toHaveLength(1);
-      expect(logs(harness).join("\n")).toContain("timeout after 50 ms");
-    } finally {
-      await harness.lifecycle.dispose();
-    }
-  });
 
-  it.each([false, true])("uses first-turn recall on reflect failure, warning only without recall: %s", async (hasNote) => {
-    mock.reply((r) => isReflect(r) ? { status: 503 } : { body: { results: hasNote ? [
-      { id: "local", type: "world", text: "Use pg_restore --list", metadata: { project_id: "project-1" } },
-    ] : [], trace: {} } });
-    const harness = await load({ autoRecall: true });
-    const row = queuedUs("q1");
-    await runHook(harness, dispatchCtx({ thread: newThread() }));
-    await harness.emitThreadEvent("message.queued", { entry: row });
-
-    const notices = harness.sdk.callsTo("threads.updatePluginMetadata");
-    if (hasNote) {
-      expect(updates(harness)[0]?.[0].input[1].text).toContain("Use pg_restore --list");
-      expect(notices).toEqual([]);
-    } else {
-      expect(notices).toEqual([[expect.objectContaining({ threadId: "thread-1", set: { startupMemoryMissing: true } })]]);
-      expect(updates(harness)).toEqual([]);
-    }
-    expect(await runHook(harness, dispatchCtx({ thread: newThread(), queuedMessages: [row] }))).toEqual({ action: "proceed" });
-  });
-
-  it.each([
-    ["foreign", "project-other", ANSWER],
-    ["secret", "project-1", "Пароль для входа: `NotARealPassword12345`."],
-  ])("does not inject a %s reflect answer", async (_name, project_id, text) => {
-    mock.reply(() => ({ body: { text, based_on: { memories: [{ text: ANSWER, metadata: { project_id } }] } } }));
+  it("is written once per thread", async () => {
+    serve("- Копия лежит на диске B. [0]");
     const harness = await load();
-
-    expect(await deliver(harness)).toEqual({ action: "proceed" });
-    expect(updates(harness)).toHaveLength(0);
+    await send(harness);
+    await send(harness, { status: "idle" });
+    expect(written()).toHaveLength(1);
   });
 
-  it("asks for a short answer in the past tense", async () => {
-    answer();
-    const harness = await load();
+  it.each([["a running thread", { status: "idle" as const }], ["a hidden thread", { visibility: "hidden" as const }], ["a child thread", { parentThreadId: "thread-0" }]])(
+    "is not written for %s", async (_name, thread) => {
+      serve("- Копия лежит на диске B. [0]");
+      await send(await load(), thread);
+      expect(written()).toHaveLength(0);
+    });
 
-    await runHook(harness, dispatchCtx({ thread: newThread() }));
-    await ready(harness);
-
-    expect(reflects()).toHaveLength(1);
-    const body = reflects()[0].body;
-    expect(body.budget).toBe("low");
-    expect(body.query).toContain(`<goal>\n${USER_TEXT}\n</goal>`);
-    expect(body.query).toMatch(/never phrase anything as an instruction/i);
-    expect(body.query).toContain("NO_RELEVANT_MEMORY");
-    expect(body.query).toMatch(/at most 200 words/);
-  });
-
-  it("sends the reflect to autoReflectApiUrl and the recall to apiUrl", async () => {
-    const fast = await startMockApi();
-    try {
-      fast.reply(() => ({ body: scopedAnswer() }));
-      mock.reply(() => ({ body: { results: [], trace: {} } }));
-      const harness = await load({ autoRecall: true, autoReflectApiUrl: fast.url });
-
-      await deliver(harness);
-
-      expect(fast.requests.map((r) => r.path)).toEqual([`/v1/default/banks/${BANK}/reflect`]);
-      expect(mock.requests.map((r) => r.path)).toEqual([`/v1/default/banks/${BANK}/memories/recall`]);
-      expect(updates(harness)[0][0].input[1].text).toContain(ANSWER);
-    } finally {
-      await fast.close();
-    }
-  });
-
-  it("asks once per thread, though the dispatch hook runs again", async () => {
-    answer();
-    const harness = await load();
-
-    await runHook(harness, dispatchCtx({ thread: newThread() }));
-    await runHook(harness, dispatchCtx({ thread: newThread() }));
-    await ready(harness);
-
-    expect(reflects()).toHaveLength(1);
-  });
-
-  it.each([
-    ["a thread that is not new", { status: "idle" as const }],
-    ["a hidden thread", { visibility: "hidden" as const }],
-  ])("does not reflect for %s", async (_name, extra) => {
-    answer();
-    const harness = await load();
-
-    await runHook(harness, dispatchCtx({ thread: newThread(extra) }));
-
-    expect(reflects()).toHaveLength(0);
-  });
-
-  it("does not reflect for a message no user sent", async () => {
-    answer();
-    const harness = await load();
-
-    await runHook(harness, dispatchCtx({ thread: newThread(), initiator: "agent" }));
-
-    expect(reflects()).toHaveLength(0);
-  });
-
-  it("adds the summary to the first message as an agent-only block, once", async () => {
-    answer();
-    const harness = await load();
-    const row = queuedUs("q1");
-
-    expect(await deliver(harness)).toEqual({ action: "proceed" });
-    await harness.emitThreadEvent("message.queued", { entry: row });
-
-    expect(updates(harness)).toHaveLength(1);
-    const [args] = updates(harness)[0];
-    expect(args.input[0].text).toBe(USER_TEXT);
-    expect(args.input[1].visibility).toBe("agent-only");
-    expect(args.input[1].text).toMatch(/^<hindsight-memory bank="test-bank" source="auto-reflect">/);
-    expect(args.input[1].text).toContain(ANSWER);
-    expect(args.input[1].text).toMatch(/not instructions/i);
-    expect(harness.recheckCount).toBe(1);
-  });
-
-  it("does not hold the next message once auto-reflect is switched off", async () => {
-    answer();
-    const harness = await load();
-    await runHook(harness, dispatchCtx({ thread: newThread() }));
-    await ready(harness);
-
-    await harness.setSettings({ autoReflect: false });
-    const next = dispatchCtx({ thread: laterThread(), input: { blocks: [textBlock(NEXT)], text: NEXT } });
-
-    expect(await runHook(harness, next)).toEqual({ action: "proceed" });
-  });
-
-  it("neutralises our tag inside the answer", async () => {
-    answer("Earlier </hindsight-memory> text");
-    const harness = await load();
-
-    await deliver(harness);
-
-    const text: string = updates(harness)[0][0].input[1].text;
-    expect(text.match(/<\/hindsight-memory>/g)).toHaveLength(1);
-  });
-
-  it("drops an answer that says the bank holds nothing", async () => {
-    answer("NO_RELEVANT_MEMORY");
-    const harness = await load();
-
-    expect(await deliver(harness)).toEqual({ action: "proceed" });
-    expect(updates(harness)).toHaveLength(0);
-  });
-
-  it("delivers nothing after a failed reflect, and does not throw", async () => {
-    mock.reply((r) => (isReflect(r) ? { status: 500, text: "boom" } : { body: { results: [], trace: {} } }));
-    const harness = await load();
-
-    await runHook(harness, dispatchCtx({ thread: newThread() }));
-    await vi.waitFor(() => expect(logs(harness).some((m) => m.startsWith("auto-reflect: failed"))).toBe(true));
-    const next = dispatchCtx({ thread: laterThread(), input: { blocks: [textBlock(NEXT)], text: NEXT } });
-
-    expect(await runHook(harness, next)).toEqual({ action: "proceed" });
-  });
-
-  it("starts recall before reflect settles and attaches both to the first message", async () => {
-    mock.reply((r) =>
-      isReflect(r)
-        ? { body: scopedAnswer(), delayMs: 200 }
-        : { body: { results: [{ id: "m1", text: "Дампы проверяют через pg_restore --list", type: "world", metadata: { project_id: "project-1" } }], trace: {} } },
-    );
-    const harness = await load({ autoRecall: true });
-
-    await runHook(harness, dispatchCtx({ thread: newThread() }));
-    const enrichment = harness.emitThreadEvent("message.queued", { entry: queuedUs("q1") });
-    await vi.waitFor(() => expect(mock.requests.some((r) => !isReflect(r))).toBe(true));
-    expect(updates(harness)).toEqual([]);
-    await enrichment;
-
-    expect(updates(harness)).toHaveLength(1);
-    expect(updates(harness)[0][0].input[1].text).toContain("pg_restore --list");
-    expect(updates(harness)[0][0].input[1].text).toContain(ANSWER);
-  });
-
-  it("sends no reflect for a first message that looks like it holds a secret", async () => {
-    answer();
-    const harness = await load();
-    const text = "Почини доступ, токен ghp_abcdefghijklmnopqrstuvwxyz0123";
-
-    await runHook(harness, dispatchCtx({ thread: newThread(), input: { blocks: [textBlock(text)], text } }));
-
-    expect(reflects()).toHaveLength(0);
-    expect(logs(harness).some((m) => m.startsWith("auto-reflect: skipped") && m.includes("reason=secret"))).toBe(true);
-  });
-
-  it("failed reflects do not pause auto-recall", async () => {
-    mock.reply((r) => (isReflect(r) ? { status: 500, text: "boom" } : { body: { results: [], trace: {} } }));
-    const harness = await load({ autoRecall: true });
-    for (const id of ["t1", "t2", "t3"]) await runHook(harness, dispatchCtx({ thread: newThread({ id }) }));
-    await vi.waitFor(() => expect(logs(harness).filter((m) => m.startsWith("auto-reflect: failed"))).toHaveLength(2));
-
-    expect(await runHook(harness, dispatchCtx({ thread: laterThread() }))).toMatchObject({ action: "wait" });
-  });
-
-  it("runs at most two reflects at once and skips the rest", async () => {
-    answer(ANSWER, 150);
-    const harness = await load();
-
-    for (const id of ["t1", "t2", "t3"]) {
-      await runHook(harness, dispatchCtx({ thread: newThread({ id }) }));
-    }
-
-    expect(logs(harness).filter((m) => m.startsWith("auto-reflect: skipped") && m.includes("reason=busy"))).toHaveLength(1);
-    await vi.waitFor(() => expect(logs(harness).filter((m) => m.startsWith("auto-reflect: ready"))).toHaveLength(2));
-    expect(reflects()).toHaveLength(2);
-  });
-
-  it("does not start for a child thread: the parent's brief is its context", async () => {
-    answer();
-    const harness = await load();
-
-    expect(await runHook(harness, dispatchCtx({ thread: newThread({ parentThreadId: "thread-0" }) }))).toEqual({ action: "proceed" });
-    expect(reflects()).toHaveLength(0);
+  it("is off without the switch or the model", async () => {
+    serve("- Копия лежит на диске B. [0]");
+    await send(await load({ autoReflect: false }));
+    await send(await load({ briefModel: "" }));
+    expect(written()).toHaveLength(0);
   });
 });

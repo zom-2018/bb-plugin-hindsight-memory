@@ -19,7 +19,7 @@ import { withClient, type HindsightConnection } from "./hindsight-client";
 import { KeyedLimiter } from "./limit";
 import { errorFields, kv } from "./log";
 import { MAX_BLOCK_CHARS, formatMemoryBlock, hasMemoryBlock, visibleText } from "./prompt";
-import { buildReflectQuery, formatReflectBlock } from "./reflect";
+import { MAX_BRIEF_NOTES, MIN_BRIEF_NOTE_CHARS, formatBriefBlock } from "./reflect";
 import { noteScope, provenanceMetadata, sourceOf, type FactsStore } from "./provenance";
 import type { Cards, Head } from "./cards";
 import { findSecretLike } from "./secret-guard";
@@ -67,9 +67,6 @@ const MAX_UPDATE_RETRIES = 1;
 // without memory for a minute. In the log a hung server held 13 queued
 // messages of one thread for the whole 8 s each.
 const BREAKER_FAILURES = 2;
-// Keep the first-message wait shorter than manual reflect; audited startup results took up to 65 s.
-const STARTUP_REFLECT_TIMEOUT_MS = 90_000;
-const MAX_CONCURRENT_REFLECTS = 2;
 const BREAKER_COOLDOWN_MS = 60_000;
 // The rows of one grouped dispatch reach the agent as one message. Their blocks
 // share this ceiling (a little above the single-message one: every block repeats
@@ -114,9 +111,8 @@ export interface AutoDeps {
   cfg(): {
     autoRecall: boolean;
     autoRetain: boolean;
+    /** The first message of a thread gets a summary instead of single notes. Part of auto-recall. */
     autoReflect?: boolean;
-    /** Another Hindsight API for auto-reflect only, such as one with a faster reflect model. Empty: apiUrl. */
-    autoReflectApiUrl?: string;
     showSources: boolean;
     /** Plugin ids, comma separated: turns of threads they started are not saved. */
     skipRetainPlugins?: string;
@@ -132,7 +128,7 @@ export interface AutoDeps {
   /** Shows each read and write in the thread. */
   cards: Cards;
   /** Limits on recalls per thread. Tests make them small; the plugin uses the defaults. */
-  limits?: { perThread?: number; slotWaitMs?: number; breakerCooldownMs?: number; startupReflectMs?: number };
+  limits?: { perThread?: number; slotWaitMs?: number; breakerCooldownMs?: number };
 }
 
 /** The turn that is running: what the user said and where it runs, frozen when it starts. */
@@ -178,12 +174,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
   const slotWaitMs = deps.limits?.slotWaitMs ?? SLOT_WAIT_MS;
   const breakerCooldownMs = deps.limits?.breakerCooldownMs ?? BREAKER_COOLDOWN_MS;
   const breaker = new Breaker(BREAKER_FAILURES, breakerCooldownMs);
-  const reflected = new Map<string, true>(); // threads whose first message started a reflect
-  const startup = new Map<string, { result: Promise<string | null>; rowId?: string; deadline: number }>();
-  const startupReflectMs = deps.limits?.startupReflectMs ?? STARTUP_REFLECT_TIMEOUT_MS;
-  const reflectAbort = new AbortController();
-  bb.onDispose(() => reflectAbort.abort());
-  let reflectsRunning = 0;
+  const starting = new Map<string, true>(); // new threads whose first message waits for its summary
   const turns = new Map<string, Turn>(); // thread -> the turn now running
   const rowKind = new Map<string, DispatchKind>(); // queued row -> how its dispatch will reach the provider
   const groupOf = new Map<string, readonly string[]>(); // queued row -> ids of its grouped dispatch, in queue order
@@ -244,77 +235,14 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       const group = rows.map((r) => r.id);
       for (const id of group) track(groupOf, id, group);
     }
+    // A child thread starts from its parent's brief.
+    if (deps.cfg().autoReflect && ctx.thread.status === "pending" && ctx.thread.visibility !== "hidden" && !ctx.thread.parentThreadId) track(starting, ctx.thread.id, true);
     bb.log.info(`auto-recall: hold ${kv({ thread: ctx.thread.id })}`);
     return {
       action: "wait",
       reason: "Загружаю память Hindsight…",
       // Safety net: core asks again even if our handler never finishes.
       recheckAt: Date.now() + slotWaitMs + AUTO_RECALL_TIMEOUT_MS,
-    } as const;
-  }
-
-  // The queue waits for reflect outside BB's dispatch hook lock.
-  function startReflect(ctx: DispatchContext, goal: string) {
-    const thread = ctx.thread;
-    if (ctx.initiator !== "user" || ctx.attempt !== "start-turn") return;
-    if (thread.status !== "pending" || thread.visibility === "hidden" || reflected.has(thread.id)) return;
-    // A child thread starts from its parent's brief. Measured: 84% of the summaries went to child threads, each held 25-45 s.
-    if (thread.parentThreadId) return;
-    if (goal.length < MIN_QUERY_CHARS || !ctx.project?.id) return;
-    track(reflected, thread.id, true);
-    const who = { thread: thread.id };
-    // The goal goes to the server's LLM, like a retained turn.
-    const leak = findSecretLike(goal);
-    if (leak) {
-      bb.log.warn(`auto-reflect: skipped ${kv({ ...who, reason: "secret", kind: leak })}`);
-      return;
-    }
-    if (breaker.isOpen() || reflectsRunning >= MAX_CONCURRENT_REFLECTS) {
-      bb.log.info(`auto-reflect: skipped ${kv({ ...who, reason: breaker.isOpen() ? "server-down" : "busy" })}`);
-      track(startup, thread.id, { result: Promise.resolve(null), deadline: Date.now() });
-      return;
-    }
-    reflectsRunning++;
-    const started = Date.now();
-    const { bankId } = deps.cfg();
-    bb.log.info(`auto-reflect: started ${kv({ ...who, goal_chars: goal.length })}`);
-    const apiUrl = deps.cfg().autoReflectApiUrl?.trim() || deps.conn().apiUrl;
-    const result = withClient({ ...deps.conn(), apiUrl, timeoutMs: startupReflectMs }, (client, signal) =>
-      client.reflect(bankId, buildReflectQuery(goal), {
-        budget: "low", includeFacts: true, excludeMentalModels: true, factTypes: ["world", "experience"], signal,
-      }), reflectAbort.signal,
-    )
-      .then((data) => {
-        const block = formatReflectBlock(data, bankId, ctx.project?.id);
-        const fields = { ...who, answer_chars: data.text?.trim().length ?? 0, ms: Date.now() - started };
-        if (!block) {
-          bb.log.info(`auto-reflect: nothing to add ${kv(fields)}`);
-          return null;
-        }
-        if (!deps.cfg().autoReflect || deps.cfg().bankId !== bankId) return null;
-        bb.log.info(`auto-reflect: ready ${kv(fields)}`);
-        return block;
-      })
-      .catch((err) => {
-        bb.log.warn(`auto-reflect: failed ${kv({ ...who, ms: Date.now() - started, ...errorFields(err) })}`);
-        return null;
-      })
-      .finally(() => { reflectsRunning--; });
-    track(startup, thread.id, { result, deadline: started + startupReflectMs });
-  }
-
-  function holdForReflect(ctx: DispatchContext) {
-    const attempt = startup.get(ctx.thread.id);
-    if (!deps.cfg().autoReflect || !attempt || ctx.thread.status !== "pending") return null;
-    if (ctx.initiator !== "user" || ctx.attempt !== "start-turn") return null;
-    const row = ctx.queuedMessages[0];
-    if (row && !attempt.rowId) attempt.rowId = row.id;
-    if (attempt.rowId && (!row || row.id !== attempt.rowId || settled.has(row.id) || hasMemoryBlock(row.content))) return null;
-    bb.log.info(`auto-reflect: hold ${kv({ thread: ctx.thread.id })}`);
-    return {
-      action: "wait",
-      reason: "Загружаю память Hindsight…",
-      recheckAt: Math.max(attempt.deadline, Date.now() + slotWaitMs + AUTO_RECALL_TIMEOUT_MS),
     } as const;
   }
 
@@ -332,12 +260,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
         : {}),
     });
     const text = visibleText(ctx.input.blocks);
-    if (cfg.autoReflect) startReflect(ctx, text);
-    if (!findSecretLike(text)) {
-      const recallHold = cfg.autoRecall ? holdForRecall(ctx) : null;
-      const hold = holdForReflect(ctx) ?? recallHold;
-      if (hold) return hold;
-    }
+    const hold = cfg.autoRecall && !findSecretLike(text) ? holdForRecall(ctx) : null;
+    if (hold) return hold;
     if (cfg.autoRetain) observeDispatch(ctx);
     return PROCEED;
   });
@@ -394,8 +318,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
   // The timeout of the request starts here, after the slot was taken, so a row
   // that waited for its turn still gets the full time for its own recall.
   // Source facts come back always: they name the project of each observation.
-  // With a topic it searches only the notes a thread needs when it starts on that topic.
-  function recallOnce(bankId: string, query: string, topic?: string) {
+  // With a topic, or null for any, it searches only the notes a thread needs when it starts.
+  function recallOnce(bankId: string, query: string, topic?: string | null) {
     const conn = { ...deps.conn(), timeoutMs: AUTO_RECALL_TIMEOUT_MS };
     return withClient(conn, (client, signal) =>
       client.recall(bankId, query, {
@@ -404,9 +328,9 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
         includeSourceFacts: true,
         maxSourceFactsTokens: SOURCE_FACTS_TOKENS,
         includeEntities: false,
-        ...(topic
+        ...(topic !== undefined
           ? { tagGroups: [
-              { tags: [`topic:${topic}`], match: "any_strict" as const },
+              ...(topic ? [{ tags: [`topic:${topic}`], match: "any_strict" as const }] : []),
               { tags: FOCUS_KINDS.map((kind) => `kind:${kind}`), match: "any_strict" as const },
             ] }
           : {}),
@@ -500,6 +424,24 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     };
   }
 
+  /** The block for the first message of a thread, or null: then the picked notes go out as for any other message. */
+  async function briefFor(threadId: string, bankId: string, text: string, plain: Recalled, focus: Recalled | null, maxChars: number) {
+    const started = Date.now();
+    const projectId = deps.facts.get(threadId)?.projectId;
+    const sources = { ...focus?.source_facts, ...plain.source_facts };
+    const known = new Map([...(focus?.results ?? []), ...(plain.results ?? [])].map((r) => [r.id, r]));
+    const notes = [...known.values()]
+      .map((r) => ({ text: r.text, saved: r.mentioned_at, final: r.scores?.final ?? 0, of: noteScope(r, sources, projectId, threadId) }))
+      .filter((n) => n.text.length >= MIN_BRIEF_NOTE_CHARS && n.of !== "thread" && !findSecretLike(n.text))
+      .sort((a, b) => b.final - a.final)
+      .slice(0, MAX_BRIEF_NOTES)
+      .map((n) => ({ ...n, scope: SCOPE_NAMES[n.of] }));
+    const points = await deps.judge?.brief(threadId, text, notes);
+    if (!points) return null;
+    bb.log.info(`auto-reflect: ${points.length > 0 ? "ready" : "nothing to add"} ${kv({ thread: threadId, notes: notes.length, points: points.length, ms: Date.now() - started })}`);
+    return points.length > 0 ? { points, notes: notes.length, block: formatBriefBlock(points, bankId, maxChars) } : null;
+  }
+
   function topicFirst(notes: NonNullable<Recalled["results"]>, sourceFacts: Recalled["source_facts"], topic: string | null) {
     if (!topic) return notes;
     // The final score, unlike the reranker's, also counts how new a note is.
@@ -530,7 +472,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
   }
 
   /** The recall part of a row's block, or null when it has none. Logs why not. */
-  async function recallBlock(entry: QueuedRow, head: Promise<Head | null>) {
+  async function recallBlock(entry: QueuedRow, head: Promise<Head | null>, first: boolean) {
     const text = visibleText(entry.content).replace(AUTOMATION_PREFIX, "");
     if (text.length < MIN_QUERY_CHARS) return null;
     const query = queryFor(entry.threadId, text);
@@ -552,6 +494,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     let topic: string | null;
     let best: number;
     let recallMs: number;
+    let focus: Recalled | null = null;
     const { bankId, showSources } = deps.cfg();
     try {
       // Switched off while this row waited for its slot: do not start a new recall.
@@ -566,7 +509,11 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       }
       const recallStarted = Date.now();
       try {
-        ({ topic, best, data } = await recallBoth(bankId, entry.threadId, text, query));
+        // A third of the notes the summaries cite came only from the search by kinds.
+        [{ topic, best, data }, focus] = await Promise.all([
+          recallBoth(bankId, entry.threadId, text, query),
+          first ? recallOnce(bankId, query, null).catch(() => null) : null,
+        ]);
       } catch (err) {
         if (!isServerDown(err)) {
           if (breaker.success()) bb.log.info("auto-recall: server back");
@@ -581,7 +528,21 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       release();
     }
     const found = data.results ?? [];
-    const list = (await judgeList(entry.threadId, text, data, topic)) ?? (await judgeOneByOne(entry.threadId, text, data, topic, best));
+    const [brief, listed] = await Promise.all([
+      first ? briefFor(entry.threadId, bankId, text, data, focus, maxChars) : null,
+      judgeList(entry.threadId, text, data, topic),
+    ]);
+    if (brief) {
+      return {
+        text: brief.block,
+        given: null,
+        logAdded: (retries: number) => {
+          void deps.cards.read(entry.threadId, "next-user", { ...REFLECT_CARD, request: query, items: brief.points, note: `Просмотрено записей: ${brief.notes}` }, head);
+          bb.log.info(`auto-reflect: added ${kv({ ...who, block_chars: brief.block.length, retries, recall_ms: recallMs, total_ms: Date.now() - started })}`);
+        },
+      };
+    }
+    const list = listed ?? (await judgeOneByOne(entry.threadId, text, data, topic, best));
     const { all, judged, picked } = list;
     const dropped = found.length - all.length;
     const repeats = all.filter((r) => shown.has(entry.threadId, noteKey(r))).length;
@@ -630,45 +591,29 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     }
   }
 
-  /** Adds recall and startup reflect to the same queued row. */
   async function enrich(entry: QueuedRow) {
     const started = Date.now();
-    if (findSecretLike(visibleText(entry.content))) return;
-    const attempt = deps.cfg().autoReflect ? startup.get(entry.threadId) : undefined;
-    if (attempt && !attempt.rowId) attempt.rowId = entry.id;
-    const first = attempt?.rowId === entry.id ? attempt : undefined;
+    if (findSecretLike(visibleText(entry.content)) || !deps.cfg().autoRecall) return;
+    const first = starting.delete(entry.threadId);
     const head = deps.cards.head(entry.threadId); // before the message goes out: the cards belong to it
-    const [recall, summary] = await Promise.all([
-      deps.cfg().autoRecall ? recallBlock(entry, head).catch((err: unknown) => {
-        void deps.cards.read(entry.threadId, "next-user", { ...RECALL_CARD, request: visibleText(entry.content), status: "failed" }, head);
-        bb.log.warn(`auto-recall: failed ${kv({ thread: entry.threadId, row: entry.id, ms: Date.now() - started, ...errorFields(err) })}`);
-        return null;
-      }) : null,
-      first?.result,
-    ]);
-    const reflect = deps.cfg().autoReflect && first && startup.get(entry.threadId) === first ? summary : null;
-    const text = [recall?.text, reflect].filter(Boolean).join("\n\n");
-    if (first && deps.cfg().autoReflect && !reflect) {
-      void deps.cards.read(entry.threadId, "next-user", { ...REFLECT_CARD, request: visibleText(entry.content), note: "Сводки нет: подходящего не нашлось или память не успела ответить" }, head);
-    }
-    if (!text) {
-      if (first && startup.get(entry.threadId) === first && deps.cfg().autoReflect) await warnNoStartupMemory(entry.threadId);
+    const recall = await recallBlock(entry, head, first).catch((err: unknown) => {
+      void deps.cards.read(entry.threadId, "next-user", { ...RECALL_CARD, request: visibleText(entry.content), status: "failed" }, head);
+      bb.log.warn(`auto-recall: failed ${kv({ thread: entry.threadId, row: entry.id, ms: Date.now() - started, ...errorFields(err) })}`);
+      return null;
+    });
+    if (!recall) {
+      if (first) await warnNoStartupMemory(entry.threadId);
       return;
     }
     let retries: number;
     try {
-      retries = await addBlock(entry, text);
+      retries = await addBlock(entry, recall.text);
     } catch (err) {
-      if (recall) shown.drop(entry.threadId, recall.given);
-      if (first && startup.get(entry.threadId) === first && deps.cfg().autoReflect) await warnNoStartupMemory(entry.threadId);
+      if (recall.given) shown.drop(entry.threadId, recall.given);
+      if (first) await warnNoStartupMemory(entry.threadId);
       throw err;
     }
-    recall?.logAdded(retries);
-    if (reflect) {
-      const summaryText = reflect.split("\n").slice(2, -1).join("\n");
-      void deps.cards.read(entry.threadId, "next-user", { ...REFLECT_CARD, request: visibleText(entry.content), items: [summaryText] }, head);
-      bb.log.info(`auto-reflect: added ${kv({ thread: entry.threadId, row: entry.id, block_chars: reflect.length, retries, wait_ms: Date.now() - started })}`);
-    }
+    recall.logAdded(retries);
   }
 
   bb.events.on("message.queued", async ({ entry }) => {
@@ -696,12 +641,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     }
   });
 
-  bb.events.on("message.cancelled", ({ entry }) => {
-    if (startup.get(entry.threadId)?.rowId === entry.id) startup.delete(entry.threadId);
-  });
-
   bb.events.on("message.dispatched", ({ entry }) => {
-    if (startup.get(entry.threadId)?.rowId === entry.id) startup.delete(entry.threadId);
     if (!deps.cfg().autoRetain) return;
     const kind = rowKind.get(entry.id) ?? "start-turn"; // a row the hook never saw (Send now, restart) opens a turn
     rowKind.delete(entry.id);

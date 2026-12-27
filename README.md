@@ -82,8 +82,9 @@ and limited to letters, digits and `._:@/+-`.
 | `enableReflect` | `false` | let agents call reflect (server-side LLM call) |
 | `timeoutMs` | `60000` | per-request timeout; `hindsight_reflect` always waits 290000 (an LLM call on the server; Node's fetch stops at 300 s) |
 | `autoRecall` | `false` | add recalled memory to each user message (see below) |
-| `autoReflect` | `false` | wait up to 90 seconds for a memory summary before the first turn |
-| `autoReflectApiUrl` | empty | Hindsight API for auto-reflect only; empty: `apiUrl` |
+| `autoReflect` | `false` | give the first message of a new thread a short summary of what memory knows about it (see below) |
+| `briefModel` | empty | the model of `judgeApiUrl` that writes that summary; empty: no summary |
+| `showCards` | `true` | show memory cards under the messages; hidden ones are still recorded |
 | `autoRetain` | `false` | save each finished turn to the bank (see below) |
 | `showSources` | `false` | label each recalled note with its source (see Provenance); applies to the tool and auto-recall |
 | `minReranker` | `0.2` | auto-recall: drop notes whose reranker score is a smaller share of the best score of the same search |
@@ -186,29 +187,16 @@ turn) is saved when it is dispatched, not before. Messages written by agents
 or the system, hidden threads, empty answers and text that looks like a secret
 are skipped. The text goes to the server's LLM for fact extraction.
 
-**autoReflect.** The first user message of a new visible thread waits for one
-reflect request, for at most 90 seconds. A child thread gets none: it starts
-from its parent's brief. When enabled, auto-recall runs in
-parallel. The plugin adds available memory to that first message only. If
-neither lookup yields usable memory, BB shows a notice and starts the thread.
-
-Reflect uses raw facts and experiences, not consolidated observations or mental
-models. The plugin discards summaries with no source facts or with sources
-outside the current BB project. It asks for dated facts and the latest confirmed
-decision when records conflict. The block is `source="auto-reflect"`, at most
-4000 characters.
-
-Reflect is an LLM call on the server. `autoReflectApiUrl` sends it to another
-Hindsight API, such as a second process on the same database with a faster
-reflect model; empty means `apiUrl`. Measured on this host: the whole reflect
-took 60-180 s and more with `deepseek-v4.1-flash`, 17 s with `claude-haiku-5-5`.
-
-At most two reflects run at once; a thread that finds both busy gets none
-(`auto-reflect: skipped reason=busy`). While the recall breaker is open no
-reflect starts, and a failed reflect does not count for it. A first message that
-looks like it holds a secret starts no reflect (`reason=secret`). Each new
-thread costs one LLM call on the server, and the answer is in memory only: a
-plugin reload loses an answer not yet delivered.
+**autoReflect.** Part of auto-recall: it needs `autoRecall`, `judgeApiUrl` and
+`briefModel`. The first user message of a new visible thread gets a short summary
+instead of single notes. A child thread gets none: it starts from its parent's
+brief. The model reads up to 50 notes from two searches, the usual one and one by
+kinds (decisions, state, preferences, reference), and writes at most five points.
+Each point must name its notes; the plugin turns the numbers into the days the
+notes were saved and drops a point that names none. The model has 8 s. If it finds
+nothing or fails, the picked notes go out as for any other message. The text of
+the message and the notes go to `judgeApiUrl`. If the first message gets no memory
+at all, BB shows a notice.
 
 Recalled notes are marked as background, not instructions, but they are still
 text from the bank: a poisoned memory can steer an agent. Keep the bank clean.
@@ -257,7 +245,7 @@ auto-recall: hold thread=thr_…
 auto-recall: memory added thread=thr_… row=… query_chars=48 results=5 block_chars=612 recall_ms=174 total_ms=190
 auto-recall: no memory found | failed (status=500 | error=…)
 auto-recall: server down, messages go on without memory pause_ms=60000 | server back
-auto-reflect: started | ready answer_chars=1999 ms=17000 | nothing to add | added wait_ms=… | skipped reason=busy | failed
+auto-reflect: ready notes=50 points=3 ms=2500 | nothing to add | added block_chars=…
 auto-retain: saved thread=thr_… harness=claude-code chars=214 ms=35
 auto-retain: skipped thread=thr_… reason=hidden | no-answer | secret
 tool hindsight_recall: ok thread=thr_… bank=… results=3 ms=120
@@ -292,7 +280,7 @@ settings line names a changed secret as `apiKey=set` or `unset`.
 - `lib/cards.ts`, `lib/cards-contract.ts`, `lib/cards-ui.tsx`: memory cards: the record, the contract and the view.
 - `lib/moments.ts`: rules and searches for the Pi helper.
 - `pi/hindsight-moments.ts`: the Pi / Pi-Bolt extension that catches tool runs and compactions.
-- `lib/reflect.ts`: the auto-reflect query and its block.
+- `lib/reflect.ts`: the summary for the first message: its rules, its points and its block.
 - `lib/secret-guard.ts`: credential shape checks at the memory boundary.
 - `test/hindsight.test.ts`, `test/auto.test.ts`, `test/logs.test.ts`, `test/provenance.test.ts`, `test/recall-limits.test.ts`, `test/retain-turns.test.ts`, `test/recall-race.test.ts`, `test/recall-group.test.ts`, `test/limit.test.ts`, `test/recall-concurrency.test.ts`, `test/breaker.test.ts`, `test/auto-reflect.test.ts`: tests against a local mock HTTP server and the SDK fake host. They never call a live API.
 

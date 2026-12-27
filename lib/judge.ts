@@ -6,8 +6,10 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Breaker } from "./breaker";
 import { errorFields, kv } from "./log";
+import { briefPoints, briefPrompt, type BriefNote } from "./reflect";
 
 const VOTE_TIMEOUT_MS = 4000; // 1.3 and 1.7 s median, 2.1 s p95 for the two models measured, without reasoning
+const BRIEF_TIMEOUT_MS = 8000; // GPT-6 Luna: 2.5 s median, 4.1 s at most over 48 first messages
 const PAUSE_MS = 60_000;
 const MAX_PICKS = 5;
 const MAX_LAST_CHARS = 800;
@@ -33,6 +35,8 @@ export interface JudgeConfig {
   judgeApiKey: string;
   /** Model ids, comma separated. Each one votes. */
   judgeModels: string;
+  /** The model that writes the summary for the first message of a thread. */
+  briefModel?: string;
 }
 
 export interface Listed {
@@ -85,9 +89,32 @@ export class ListJudge {
     return { agreed: chosen.filter(all), disputed: chosen.filter((i) => !all(i)) };
   }
 
-  private async vote(model: string, threadId: string, prompt: string, count: number): Promise<number[] | null> {
-    const breaker = this.breakers.get(model) ?? new Breaker(2, PAUSE_MS);
-    this.breakers.set(model, breaker);
+  /** The points of a summary for the first message of a thread; empty when there is nothing to say, null when it is off or failed. Never throws. */
+  async brief(threadId: string, message: string, notes: readonly BriefNote[]): Promise<string[] | null> {
+    const { judgeApiUrl, briefModel } = this.cfg();
+    const model = briefModel?.trim();
+    if (!judgeApiUrl.trim() || !model) return null;
+    if (notes.length === 0) return [];
+    return this.ask(model, "summary", threadId, briefPrompt(message, notes), 900, BRIEF_TIMEOUT_MS, (answer) => {
+      if (!answer.trim()) throw new Error("empty answer");
+      return briefPoints(answer, notes);
+    });
+  }
+
+  private vote(model: string, threadId: string, prompt: string, count: number): Promise<number[] | null> {
+    return this.ask(model, "note judge", threadId, prompt, 400, VOTE_TIMEOUT_MS, (answer) => {
+      // Not JSON.parse: its error quotes the answer, and the log must not carry notes.
+      // GPT-6 Luna sometimes answers {"show":12} without the brackets.
+      const show = /"show"\s*:\s*(?:\[([\d\s,]*)\]|(?=\d))(\d*)/.exec(answer)?.slice(1).join("");
+      if (show === undefined) throw new Error("no list in the answer");
+      return [...new Set((show.match(/\d+/g) ?? []).map(Number).filter((i) => i < count))].slice(0, MAX_PICKS);
+    });
+  }
+
+  private async ask<T>(model: string, job: "note judge" | "summary", threadId: string, prompt: string, maxTokens: number, timeoutMs: number, read: (answer: string) => T): Promise<T | null> {
+    const key = `${job} ${model}`;
+    const breaker = this.breakers.get(key) ?? new Breaker(2, PAUSE_MS);
+    this.breakers.set(key, breaker);
     if (breaker.isOpen()) return null;
     const { judgeApiUrl, judgeApiKey } = this.cfg();
     try {
@@ -99,20 +126,17 @@ export class ListJudge {
           "x-opencode-session": `hindsight-memory-${threadId}`, // OpenCode refuses a request without it
           ...(judgeApiKey ? { authorization: `Bearer ${judgeApiKey}` } : {}),
         },
-        body: JSON.stringify({ model, max_tokens: 400, reasoning_effort: "none", messages: [{ role: "user", content: prompt }] }),
-        signal: AbortSignal.timeout(VOTE_TIMEOUT_MS),
+        body: JSON.stringify({ model, max_tokens: maxTokens, reasoning_effort: "none", messages: [{ role: "user", content: prompt }] }),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!response.ok) throw new Error(`status ${response.status}`);
       const body = (await response.json()) as { choices?: Array<{ message?: { content?: string | null } }> };
-      // Not JSON.parse: its error quotes the answer, and the log must not carry notes.
-      // GPT-6 Luna sometimes answers {"show":12} without the brackets.
-      const show = /"show"\s*:\s*(?:\[([\d\s,]*)\]|(?=\d))(\d*)/.exec(body.choices?.[0]?.message?.content ?? "")?.slice(1).join("");
-      if (show === undefined) throw new Error("no list in the answer");
+      const value = read(body.choices?.[0]?.message?.content ?? "");
       breaker.success();
-      return [...new Set((show.match(/\d+/g) ?? []).map(Number).filter((i) => i < count))].slice(0, MAX_PICKS);
+      return value;
     } catch (err) {
       const paused = breaker.failure();
-      this.log.warn(`note judge: no vote ${kv({ model, ...(paused ? { pause_ms: PAUSE_MS } : {}), ...errorFields(err) })}`);
+      this.log.warn(`${job}: no ${job === "summary" ? "answer" : "vote"} ${kv({ model, ...(paused ? { pause_ms: PAUSE_MS } : {}), ...errorFields(err) })}`);
       return null;
     }
   }

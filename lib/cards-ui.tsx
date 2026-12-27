@@ -1,6 +1,6 @@
 // The memory cards under the messages of a thread. What happened and where a card stands is
 // decided on the server (lib/cards.ts); here it is only drawn.
-import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
+import { useRealtime, useRealtimeConnectionState, useRpc, useSettings } from "@get-bb/plugin-sdk/app";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { cardsContract, MemoryCard } from "./cards-contract";
@@ -122,7 +122,13 @@ function CardView({ card }: { card: MemoryCard }) {
   );
 }
 
-export function MemoryCards({ threadId, messageSeq }: { threadId: string; messageSeq: number }) {
+/** Hidden cards are still recorded: switched on again, they show what happened meanwhile. */
+export function MemoryCards(props: { threadId: string; messageSeq: number }) {
+  const { values, isLoading } = useSettings();
+  return isLoading || values?.showCards === false ? null : <ThreadMemoryCards {...props} />;
+}
+
+function ThreadMemoryCards({ threadId, messageSeq }: { threadId: string; messageSeq: number }) {
   const rpc = useRpc<typeof cardsContract>();
   const connection = useRealtimeConnectionState();
   const store = storeOf(threadId);

@@ -68,13 +68,18 @@ export default async function plugin(bb: BbPluginApi) {
     },
     autoReflect: {
       type: "boolean",
-      label: "Auto-reflect: wait up to 90 seconds for a project summary before the first turn",
+      label: "Auto-reflect: the first message of a thread gets a short summary of what memory knows about it (needs auto-recall, judgeApiUrl and briefModel)",
       default: false,
     },
-    autoReflectApiUrl: {
+    briefModel: {
       type: "string",
-      label: "Auto-reflect: Hindsight API URL for auto-reflect only, such as a server with a faster reflect model (empty: apiUrl)",
+      label: "Auto-reflect: model of judgeApiUrl that writes the summary (empty: no summary)",
       default: "",
+    },
+    showCards: {
+      type: "boolean",
+      label: "Show memory cards under the messages: what was read from memory and what was saved",
+      default: true,
     },
     autoRetain: {
       type: "boolean",

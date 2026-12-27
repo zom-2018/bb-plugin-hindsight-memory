@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.0
+
+- Saved messages carry their time. Without it, facts of earlier turns that the server read again with a new one were dated today.
+- Notes of the message's topic are ordered by the server's final score, which counts how new a note is, instead of the reranker's alone. How much the date weighs is set on the server (`HINDSIGHT_API_RECENCY_*`).
+- A judge's vote written as `{"show":12}`, without brackets, counts.
+- The Pi helper looks through the `rtk` wrapper, no longer takes the 1 of `2>&1` for a command, and after a failed line asks about the command the error names, or else the last one.
+
 ## 0.14.0
 
 - Auto-recall can let language models pick the notes (`judgeApiUrl`, `judgeApiKey`, `judgeModels`). They get up to 30 found notes as one list, from every project, with the thread title and the end of the last answer, and choose at most 5 each. A note all models chose is shown whole; one that only some chose is cut to 300 characters. On 100 new messages labelled by two other models, a note both labels call useful reached 35 messages instead of 15. 62% of the notes shown whole were useful, against 20% before. It takes about 1.3 s more.

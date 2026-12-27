@@ -102,7 +102,8 @@ export class ListJudge {
       if (!response.ok) throw new Error(`status ${response.status}`);
       const body = (await response.json()) as { choices?: Array<{ message?: { content?: string | null } }> };
       // Not JSON.parse: its error quotes the answer, and the log must not carry notes.
-      const show = /"show"\s*:\s*\[([\d\s,]*)\]/.exec(body.choices?.[0]?.message?.content ?? "")?.[1];
+      // GPT-6 Luna sometimes answers {"show":12} without the brackets.
+      const show = /"show"\s*:\s*(?:\[([\d\s,]*)\]|(?=\d))(\d*)/.exec(body.choices?.[0]?.message?.content ?? "")?.slice(1).join("");
       if (show === undefined) throw new Error("no list in the answer");
       breaker.success();
       return [...new Set((show.match(/\d+/g) ?? []).map(Number).filter((i) => i < count))].slice(0, MAX_PICKS);

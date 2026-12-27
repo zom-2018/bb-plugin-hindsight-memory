@@ -11,7 +11,7 @@ let mock: MockApi;
 beforeEach(async () => { mock = await startMockApi(); });
 afterEach(async () => { await loader.disposeAll(); await mock.close(); });
 
-type Note = { id: string; text: string; reranker: number; project?: string; thread?: string; tags?: string[]; focused?: boolean };
+type Note = { id: string; text: string; reranker: number; final?: number; project?: string; thread?: string; tags?: string[]; focused?: boolean };
 type Answer = { choice: string; confidence: number };
 
 /** The bank names its topics, the decision model picks one, recall returns the notes. */
@@ -29,7 +29,7 @@ function serve(notes: Note[], answer: Answer | number, extra: Record<string, unk
     if (r.path.endsWith("/memories/recall")) {
       return { body: { trace: {}, source_facts: {}, results: notes.filter((n) => Boolean(n.focused) === Boolean(r.body.tag_groups)).map((n) => ({
         id: n.id, text: `${n.text}: подробности, которых хватает для длинной заметки о работе`, type: "world", tags: n.tags ?? [],
-        scores: { final: n.reranker, reranker: n.reranker }, metadata: { project_id: n.project ?? "project-1", ...(n.thread ? { thread_id: n.thread } : {}) },
+        scores: { final: n.final ?? n.reranker, reranker: n.reranker }, metadata: { project_id: n.project ?? "project-1", ...(n.thread ? { thread_id: n.thread } : {}) },
       })) } };
     }
     return { body: extra };
@@ -62,6 +62,18 @@ describe("auto-recall by topic", () => {
     expect(block.indexOf("Чужая по теме")).toBeGreaterThan(0);
     expect(block.indexOf("Чужая по теме")).toBeLessThan(block.indexOf("Заметка проекта"));
     expect(block).not.toContain("Чужая не по теме");
+  });
+
+  it("puts a newer note before an older one with a slightly better match: the server's final score knows the dates", async () => {
+    serve([
+      { id: "new", text: "Файл восстановлен", reranker: 0.85, final: 0.95 },
+      { id: "old", text: "Файла нет", reranker: 0.9, final: 0.75 },
+    ], { choice: "bb-plugins", confidence: 0.9 });
+    const harness = await load();
+    await send(harness, MESSAGE);
+    const [block] = blocks(harness);
+    expect(block.indexOf("Файл восстановлен")).toBeGreaterThan(0);
+    expect(block.indexOf("Файл восстановлен")).toBeLessThan(block.indexOf("Файла нет"));
   });
 
   it("leaves out notes the decision model finds useless for the message, whatever their score", async () => {

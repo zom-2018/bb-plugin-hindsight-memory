@@ -137,6 +137,7 @@ export interface AutoDeps {
 
 /** The turn that is running: what the user said and where it runs, frozen when it starts. */
 interface Turn {
+  startedAt: number;
   /** Text of the messages that started the turn: one, or the rows of a grouped dispatch. */
   opening: string[];
   /** Text of messages that joined the running turn. */
@@ -146,6 +147,9 @@ interface Turn {
   model?: string;
   reasoning?: string;
 }
+
+/** Hindsight dates an appended turn as a whole and reads the end of the thread again with it: undated old messages got the new day. */
+const utc = (at: number) => `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
 type DispatchKind = "start-turn" | "join-turn";
 
@@ -195,6 +199,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
   function beginTurn(threadId: string, row?: { model?: string | null; reasoningLevel?: string | null }): Turn {
     const f = deps.facts.get(threadId);
     const turn: Turn = {
+      startedAt: Date.now(),
       opening: [],
       steers: [],
       machine: f?.machine,
@@ -426,7 +431,9 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     const extra = (data?.results ?? []).filter((r) => !seen.has(r.id));
     // Both searches ask the same question, so their scores share one scale.
     const best = Math.max(0, ...[...(plain.results ?? []), ...extra].map((r) => r.scores?.reranker ?? 0)) || 1;
-    const share = <R extends (typeof extra)[number]>(r: R): R => (r.scores?.reranker == null ? r : { ...r, scores: { ...r.scores, reranker: r.scores.reranker / best } });
+    const top = Math.max(0, ...[...(plain.results ?? []), ...extra].map((r) => r.scores?.final ?? 0)) || 1;
+    const share = <R extends (typeof extra)[number]>(r: R): R =>
+      (r.scores?.reranker == null ? r : { ...r, scores: { ...r.scores, reranker: r.scores.reranker / best, ...(r.scores.final == null ? {} : { final: r.scores.final / top }) } });
     const results = [...(plain.results ?? []).map(share), ...extra.map(share).filter((r) => (r.scores?.reranker ?? 0) >= deps.cfg().minRerankerSameTopic)];
     return { topic, best, data: { ...plain, results, source_facts: { ...data?.source_facts, ...plain.source_facts } } };
   }
@@ -495,7 +502,8 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
 
   function topicFirst(notes: NonNullable<Recalled["results"]>, sourceFacts: Recalled["source_facts"], topic: string | null) {
     if (!topic) return notes;
-    const rank = (r: (typeof notes)[number]) => (r.scores?.reranker ?? 0) + (hasTopic(r, sourceFacts, topic) ? TOPIC_BOOST : 0);
+    // The final score, unlike the reranker's, also counts how new a note is.
+    const rank = (r: (typeof notes)[number]) => (r.scores?.final ?? r.scores?.reranker ?? 0) + (hasTopic(r, sourceFacts, topic) ? TOPIC_BOOST : 0);
     return [...notes].sort((a, b) => rank(b) - rank(a));
   }
 
@@ -788,9 +796,9 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     const userPart = turn.opening.join("\n\n").slice(0, MAX_USER_CHARS);
     const steers = turn.steers.slice(0, MAX_STEERS).map((s) => s.slice(0, MAX_STEER_CHARS));
     const content = [
-      ...(followUp ? [] : [`User: ${userPart}`]),
+      ...(followUp ? [] : [`User (${utc(turn.startedAt)}): ${userPart}`]),
       ...steers.map((s) => `User (steer): ${s}`),
-      `Assistant: ${answer}`,
+      `Assistant (${utc(Date.now())}): ${answer}`,
     ].join("\n\n");
     const leak = findSecretLike([...turn.opening, ...turn.steers, ...answers].join("\n"));
     if (leak) {

@@ -11,7 +11,7 @@ import {
   runHook,
   startMockApi,
   textBlock,
-  updateOk,
+  untimed, updateOk,
   type MockApi,
 } from "./helpers";
 
@@ -34,7 +34,7 @@ const withText = (text: string) => ({ input: { blocks: [textBlock(text)], text }
 const running = () => idleThread({ status: "active" });
 const STEER = "Ещё проверь права на каталог";
 const REPORT = "Отчёт: скачивание 180 Мбит/с, отдача 120 Мбит/с. " + "Причина всплесков задержки найдена в фоновых сканах. ".repeat(5).trimEnd();
-const savedContent = () => mock.requests[0].body.items[0].content as string;
+const savedContent = () => untimed(mock.requests[0].body.items[0].content);
 
 function startTurn(harness: FakePluginHarness, text = USER_TEXT, thread = idleThread()) {
   return runHook(harness, dispatchCtx({ thread, ...withText(text) }));
@@ -59,6 +59,14 @@ describe("auto-retain: a background report inside the turn", () => {
     await finishTurn(harness, REMARK);
 
     expect(savedContent()).toBe(`User: ${USER_TEXT}\n\nAssistant: ${REPORT}\n\n${REMARK}`);
+  });
+
+  it("puts the time on every message: the server reads old messages again together with a new turn", async () => {
+    retainOk();
+    const harness = await loadWith([agent("готово")]);
+    await startTurn(harness);
+    await finishTurn(harness, "готово");
+    expect(mock.requests[0].body.items[0].content).toMatch(/^User \(\d{4}-\d\d-\d\d \d\d:\d\d UTC\): [^]*\n\nAssistant \(\d{4}-\d\d-\d\d \d\d:\d\d UTC\): готово$/);
   });
 
   it("takes only the last text when a message of the user came before it", async () => {
@@ -221,7 +229,7 @@ describe("auto-retain: messages from the queue", () => {
       await finishTurn(harness, answer);
     }
 
-    expect(mock.requests.map((r) => r.body.items[0].content)).toEqual([
+    expect(mock.requests.map((r) => untimed(r.body.items[0].content))).toEqual([
       "User: вопрос номер один\n\nAssistant: ответ один",
       "User: вопрос номер два\n\nAssistant: ответ два",
     ]);
@@ -257,7 +265,7 @@ describe("auto-retain: messages from the queue", () => {
 
     const saves = mock.requests.filter((r) => r.path.endsWith("/memories"));
     expect(saves).toHaveLength(1);
-    expect(saves[0].body.items[0].content).toBe(`User: ${USER_TEXT}\n\nAssistant: готово`);
+    expect(untimed(saves[0].body.items[0].content)).toBe(`User: ${USER_TEXT}\n\nAssistant: готово`);
   });
 });
 
@@ -297,7 +305,7 @@ describe("auto-retain: a turn no user message started", () => {
     await becameActive(harness);
     await finishTurn(harness, REPORT);
 
-    expect(mock.requests.map((r) => r.body.items[0].content)).toEqual([
+    expect(mock.requests.map((r) => untimed(r.body.items[0].content))).toEqual([
       `User: ${USER_TEXT}\n\nAssistant: Замер идёт в фоне`,
       `Assistant: ${REPORT}`,
     ]);

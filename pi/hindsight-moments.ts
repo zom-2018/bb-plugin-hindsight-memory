@@ -26,10 +26,11 @@ interface Pi {
 const ASK_TIMEOUT_MS = 5000;
 const RULES_TTL_MS = 600_000;
 const MAX_ERROR_CHARS = 400;
-const PREFIX = /^(?:sudo|env|nohup|time|exec|then|do|else|timeout\s+\S+|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*))\s+/;
+const PREFIX = /^(?:rtk(?:\s+proxy)?|sudo|env|nohup|time|exec|then|do|else|timeout\s+\S+|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*))\s+/;
 
 const HEREDOC = /([^\n]*)<<-?\s*(['"]?)(\w+)\2([^\n]*)\n(?:([\s\S]*?)\n)?[ \t]*\3(?=\n|$)/g;
 const INLINE_SCRIPT = /\b(python3?|node|perl|ruby)(\s[^\n'"]*-\w*[ce]\s+)('[^']*'|"[^"]*")/g;
+const REDIRECT = /\d*[<>]&\d*-?|&>>?/g; // the & of 2>&1 would split the line
 const QUOTED_VALUE = /\b[A-Za-z_]\w*=(?:"(?:(?!\$\()[^"])*"|'[^']*')/g;
 
 /** Drops file contents, scripts in other languages and values: their first words are not commands. */
@@ -38,7 +39,8 @@ function shellOnly(line: string): string {
     .replace(HEREDOC, (_all, before: string, _quote, _word, after: string, body = "") =>
       /\b(?:ba|z|s)?sh\b/.test(before) && !/\b(?:cat|python3?|node|psql|sqlite3|tee)\b/.test(before) ? `${before}${after}\n${body}` : `${before}${after}`)
     .replace(INLINE_SCRIPT, "$1")
-    .replace(QUOTED_VALUE, "");
+    .replace(QUOTED_VALUE, "")
+    .replace(REDIRECT, " ");
 }
 
 /** Names of the commands a shell line runs, also inside ssh '...', $(...) and pipes. A rough split, not a shell parser. */
@@ -121,10 +123,11 @@ export function registerHelper(pi: Pi, ask: Ask, threadId: string) {
       hinted.add(tool);
       return add(`[память] ${tool} сначала падал, теперь сработал. Если дело было в параметрах, окружении или машине, сохрани карточку: hindsight_retain kind=howto tool=${tool}. Только имена переменных, без значений.`);
     }
-    const tool = tools.find((name) => !failed.has(name));
-    if (!tool) return undefined;
-    failed.add(tool);
     const error = event.content.map((c: any) => (c.type === "text" ? c.text : "")).join("\n").slice(-MAX_ERROR_CHARS);
+    // A line of several commands does not say which one failed: the one the error names, or else the last.
+    const tool = tools.find((name) => error.split(/[^\w.+-]+/).includes(name)) ?? tools.at(-1);
+    if (!tool || failed.has(tool)) return undefined;
+    failed.add(tool);
     const notes = await recall("failed", tool, `${tool}: ${command.slice(0, 100)}\n${error}`);
     return notes ? add(notes) : undefined;
   });

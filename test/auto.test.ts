@@ -11,7 +11,7 @@ import {
   runHook,
   startMockApi,
   textBlock,
-  updateOk,
+  untimed, updateOk,
   type MockApi,
 } from "./helpers";
 
@@ -310,7 +310,7 @@ describe("auto-retain", () => {
     await finishTurn(harness, report);
 
     expect(mock.requests).toHaveLength(1);
-    expect(mock.requests[0].body.items[0].content).toBe(`Assistant: ${report}`);
+    expect(untimed(mock.requests[0].body.items[0].content)).toBe(`Assistant: ${report}`);
   });
 
   it("pairs a message sent during a running turn with its own answer, not the earlier one", async () => {

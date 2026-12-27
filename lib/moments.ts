@@ -26,7 +26,7 @@ const MIN_UNTYPED = 0.5;
 /** Failures of these are ordinary work, not a wrong way to run a tool. */
 const ORDINARY = [
   "grep", "rg", "ls", "cat", "cd", "find", "test", "[", "diff", "head", "tail", "sed", "awk", "echo", "printf", "which", "command", "type",
-  "true", "false", "sleep", "kill", "pkill", "pgrep", "mkdir", "cp", "mv", "rm", "touch", "wc", "sort", "jq", "for", "while", "if", "set",
+  "true", "false", "sleep", "kill", "pkill", "pgrep", "mkdir", "cp", "mv", "rm", "touch", "wc", "sort", "uniq", "cut", "tr", "tee", "xargs", "date", "jq", "for", "while", "if", "set",
   "export", "source", "node", "python", "python3", "vitest", "pytest", "tsc", "npm", "npx", "pnpm", "cargo", "make",
   "git", "curl", "ssh", "bash", "sh", "zsh",
 ];

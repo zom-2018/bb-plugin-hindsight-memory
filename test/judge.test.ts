@@ -10,12 +10,13 @@ afterEach(async () => { await loader.disposeAll(); await mock.close(); });
 const LONG = "и подробности, которых хватает, чтобы заметку можно было понять без остального разговора";
 type Note = { id: string; text: string; project?: string; reranker?: number };
 
-/** Recall returns the notes, each model picks the notes that contain its words (null: it fails). */
-function serve(notes: Note[], votes: Record<string, string[] | null>) {
+/** Recall returns the notes, each model picks the notes that contain its words (null: it fails, a string: its answer as is). */
+function serve(notes: Note[], votes: Record<string, string[] | string | null>) {
   mock.reply((r) => {
     if (r.path.endsWith("/chat/completions")) {
       const words = votes[r.body.model];
       if (!words) return { status: 429 };
+      if (typeof words === "string") return { body: { choices: [{ message: { content: words } }] } };
       const lines = (r.body.messages[0].content as string).split("\n").filter((l) => /^\d+\. \[/.test(l));
       const show = lines.filter((l) => words.some((w) => l.includes(w))).map((l) => Number.parseInt(l, 10));
       return { body: { choices: [{ message: { content: JSON.stringify({ show }) } }] } };
@@ -81,6 +82,13 @@ describe("auto-recall with a list judge", () => {
     await send(second, "Проверь настройку резервного копирования");
     expect(blocks(second)[0]).toContain("Нужная заметка");
     expect(blocks(second)[0]).not.toContain("Чужая заметка");
+  });
+
+  it("counts a vote for one note written without the brackets", async () => {
+    serve([{ id: "a", text: `Нужная заметка ${LONG}` }], { one: '{"show":0}', two: [] });
+    const harness = await load();
+    await send(harness, "Проверь настройку резервного копирования");
+    expect(blocks(harness)[0]).toContain("Нужная заметка");
   });
 
   it("gives a note in full later when it was only a line before, and never twice", async () => {

@@ -158,6 +158,9 @@ export function queuedUs(id = "q1", extra: Parameters<typeof makeQueueEntry>[0] 
   });
 }
 
+/** The saved text without the times the plugin puts on every message. */
+export const untimed = (content: string) => content.replace(/ \(\d{4}-\d\d-\d\d \d\d:\d\d UTC\):/g, ":");
+
 export const updateOk = { queuedMessages: { update: async () => ({}) } };
 
 

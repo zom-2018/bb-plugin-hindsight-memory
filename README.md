@@ -167,12 +167,15 @@ plugin and has no block yet. Anything else sends the message on without memory.
 entry, appended to a per-thread document:
 
 ```
-User: <opening message>            (rows of a grouped dispatch: all of them, in order)
+User (2026-12-27 08:05 UTC): <opening message>            (rows of a grouped dispatch: all of them, in order)
 
 User (steer): <steer>              (up to 5, each cut to 1500 characters)
 
-Assistant: <final answer>
+Assistant (2026-12-27 08:31 UTC): <final answer>
 ```
+
+The times matter: Hindsight dates an appended turn as a whole and reads the
+end of the thread again with it, so undated old messages got the new day.
 
 The opening message is cut to 4000 characters and the answer to 10000. A
 child thread saves its answers without the opening message, which is the brief

@@ -48,6 +48,9 @@ describe("commandsOf", () => {
     ["python3 -c 'import json; db = 1'\nls", ["python3", "ls"]],
     ["export RTK_DB_PATH='/var/T/history.db'; ls", ["export", "ls"]],
     ["ssh nuc bash -s <<'E'\ngog auth list\nE", ["ssh", "gog"]],
+    // Live: hints were looked up for "rtk" and for the 1 of 2>&1.
+    ["rtk glab mr list 2>&1 | rtk proxy tail -5", ["glab", "tail"]],
+    ["foo a >&2 && bar &> /tmp/x; baz 2>/dev/null", ["foo", "bar", "baz"]],
   ])("takes no words of a script or a file for commands: %s", (command, expected) => {
     expect(commandsOf(command)).toEqual(expected);
   });
@@ -85,6 +88,13 @@ describe("Pi helper", () => {
     expect(await h.result("grep a b", true)).toBeUndefined();
     expect((await h.result("foo --good", false)).content.at(-1).text).toContain("kind=howto");
     expect(await h.result("foo --good", false)).toBeUndefined();
+  });
+
+  it("asks about the command the error names, or else the last one, not the first of the line", async () => {
+    const h = helper();
+    await h.result("foo a && keyring list && bar b", true);
+    await h.result("foo a; baz b", true);
+    expect(h.asked.filter((a) => a.moment === "failed").map((a) => a.tool)).toEqual(["keyring", "baz"]);
   });
 
   it("gives the thread's notes back after a compaction and may show cards again", async () => {

@@ -1,0 +1,97 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { FakePluginHarness } from "@get-bb/plugin-sdk/testing";
+import { BANK, createLoader, dispatchCtx, finishTurn, idleThread, queuedUs, runHook, startMockApi, textBlock, updateOk, type MockApi } from "./helpers";
+
+const loader = createLoader();
+let mock: MockApi;
+beforeEach(async () => { mock = await startMockApi(); });
+afterEach(async () => { await loader.disposeAll(); await mock.close(); });
+
+const LONG = "и подробности, которых хватает, чтобы заметку можно было понять без остального разговора";
+type Note = { id: string; text: string; project?: string; reranker?: number };
+
+/** Recall returns the notes, each model picks the notes that contain its words (null: it fails). */
+function serve(notes: Note[], votes: Record<string, string[] | null>) {
+  mock.reply((r) => {
+    if (r.path.endsWith("/chat/completions")) {
+      const words = votes[r.body.model];
+      if (!words) return { status: 429 };
+      const lines = (r.body.messages[0].content as string).split("\n").filter((l) => /^\d+\. \[/.test(l));
+      const show = lines.filter((l) => words.some((w) => l.includes(w))).map((l) => Number.parseInt(l, 10));
+      return { body: { choices: [{ message: { content: JSON.stringify({ show }) } }] } };
+    }
+    if (r.path.endsWith("/memories/recall")) {
+      return { body: { trace: {}, source_facts: {}, results: notes.map((n) => ({
+        id: n.id, text: n.text, type: "world", scores: { final: n.reranker ?? 0.5, reranker: n.reranker ?? 0.5 }, metadata: { project_id: n.project ?? "project-1" },
+      })) } };
+    }
+    return { body: {} };
+  });
+}
+const load = () => loader.load(
+  { apiUrl: mock.url, bankId: BANK, autoRecall: true, judgeApiUrl: `${mock.url}/v1`, judgeApiKey: "k", judgeModels: "one, two" },
+  { threads: updateOk } as never,
+);
+let row = 0;
+async function send(harness: FakePluginHarness, text: string) {
+  await runHook(harness, dispatchCtx({ thread: idleThread(), input: { blocks: [textBlock(text)], text } }));
+  await harness.emitThreadEvent("message.queued", { entry: queuedUs(`j-${row++}`, { content: [textBlock(text)] }) });
+}
+const blocks = (harness: FakePluginHarness) =>
+  (harness.sdk.callsTo("threads.queuedMessages.update") as Array<[any]>).map(([c]) => c.input.at(-1).text as string);
+const asked = () => mock.requests.filter((r) => r.path.endsWith("/chat/completions"));
+
+describe("auto-recall with a list judge", () => {
+  it("shows a note both models chose whole, a disputed one as a line, and the rest not at all", async () => {
+    serve([
+      { id: "a", text: `Общая заметка ${LONG} ${LONG} конец-общей` },
+      { id: "b", text: `Спорная заметка ${LONG} ${LONG} конец-спорной` },
+      { id: "c", text: `Лишняя заметка ${LONG}`, reranker: 0.99 },
+    ], { one: ["Общая"], two: ["Спорная", "Общая"] });
+    const harness = await load();
+    await send(harness, "Проверь настройку резервного копирования ещё раз");
+    const [block] = blocks(harness);
+    expect(block).toContain("конец-общей");
+    expect(block).toContain("Спорная заметка");
+    expect(block).not.toContain("конец-спорной");
+    expect(block).not.toContain("Лишняя");
+    expect(block.indexOf("Общая")).toBeLessThan(block.indexOf("Спорная"));
+  });
+
+  it("offers notes of other projects and gives the end of the last answer, but no fragments", async () => {
+    serve([{ id: "a", text: `Чужая заметка ${LONG}`, project: "proj-other", reranker: 0.01 }, { id: "b", text: "Merge остановлен." }], { one: ["Чужая"], two: ["Чужая"] });
+    const harness = await load();
+    await finishTurn(harness, "Поправил расписание резервной копии");
+    await send(harness, "перепроверь");
+    expect(blocks(harness)[0]).toContain("Чужая заметка");
+    const prompt = asked()[0].body.messages[0].content;
+    expect(prompt).toContain("Поправил расписание резервной копии");
+    expect(prompt).not.toContain("Merge остановлен.");
+  });
+
+  it("goes by the one model that answers, and by the scores when none does", async () => {
+    const notes = [{ id: "a", text: `Нужная заметка ${LONG}` }, { id: "b", text: `Чужая заметка ${LONG}`, project: "proj-other" }];
+    serve(notes, { one: ["Нужная"], two: null });
+    const first = await load();
+    await send(first, "Проверь настройку резервного копирования");
+    expect(blocks(first)[0]).toContain("Нужная заметка");
+
+    serve(notes, { one: null, two: null });
+    const second = await load();
+    await send(second, "Проверь настройку резервного копирования");
+    expect(blocks(second)[0]).toContain("Нужная заметка");
+    expect(blocks(second)[0]).not.toContain("Чужая заметка");
+  });
+
+  it("gives a note in full later when it was only a line before, and never twice", async () => {
+    const notes = [{ id: "a", text: `Заметка ${LONG} ${LONG} конец` }];
+    const harness = await load();
+    serve(notes, { one: ["Заметка"], two: [] });
+    await send(harness, "Первый вопрос про резервное копирование");
+    await send(harness, "Второй вопрос про резервное копирование");
+    serve(notes, { one: ["Заметка"], two: ["Заметка"] });
+    await send(harness, "Третий вопрос про резервное копирование");
+    await send(harness, "Четвёртый вопрос про резервное копирование");
+    expect(blocks(harness).map((b) => b.includes("конец"))).toEqual([false, true]);
+  });
+});

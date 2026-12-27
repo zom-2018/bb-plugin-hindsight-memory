@@ -17,6 +17,7 @@ import { registerMoments } from "./lib/moments";
 import { formatNoteLine } from "./lib/prompt";
 import { FactsStore, provenanceMetadata, sourceOf } from "./lib/provenance";
 import { findSecretLike, hasEnvValue } from "./lib/secret-guard";
+import { ListJudge } from "./lib/judge";
 import { KINDS, TopicModel } from "./lib/topics";
 
 const MAX_RESULTS = 20;
@@ -103,6 +104,17 @@ export default async function plugin(bb: BbPluginApi) {
     topicApiUrl: {
       type: "string",
       label: "Topics: address of a System One decision model that names the topic of a message (empty: search without topics)",
+      default: "",
+    },
+    judgeApiUrl: {
+      type: "string",
+      label: "Auto-recall: OpenAI-compatible API whose models pick the notes to show; the notes, the message and the end of the last answer go to it (empty: off)",
+      default: "",
+    },
+    judgeApiKey: { type: "string", label: "Auto-recall: key of that API", secret: true, default: "" },
+    judgeModels: {
+      type: "string",
+      label: "Auto-recall: models that pick the notes, comma separated; what all chose is shown whole, the rest as one line",
       default: "",
     },
     activeRecall: {
@@ -330,15 +342,15 @@ export default async function plugin(bb: BbPluginApi) {
     .join("\n");
 
   const topics = new TopicModel(bb.log, () => live.topicApiUrl, conn);
-  const auto = registerAuto(bb, { cfg: () => live, conn, facts, topics, cards });
+  const auto = registerAuto(bb, { cfg: () => live, conn, facts, topics, judge: new ListJudge(bb.log, () => live), cards });
   registerMoments(bb, { cfg: () => live, conn, machine: (threadId) => facts.get(threadId)?.machine, cards, topics });
   settings.onChange((next, prev) => {
     live = next;
     const changed: Record<string, string | number | boolean> = {};
     for (const key of Object.keys(next) as Array<keyof typeof next>) {
       if (next[key] === prev[key]) continue;
-      if (key === "apiKey") changed[key] = next.apiKey ? "set" : "unset";
-      else if (key === "apiUrl" || key === "topicApiUrl") changed[key] = originOf(next[key]);
+      if (key === "apiKey" || key === "judgeApiKey") changed[key] = next[key] ? "set" : "unset";
+      else if (key === "apiUrl" || key === "topicApiUrl" || key === "judgeApiUrl") changed[key] = originOf(next[key]);
       else changed[key] = next[key];
     }
     bb.log.info(`settings changed: ${kv(changed)}`);

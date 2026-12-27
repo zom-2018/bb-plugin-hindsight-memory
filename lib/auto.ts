@@ -24,6 +24,7 @@ import { noteScope, provenanceMetadata, sourceOf, type FactsStore } from "./prov
 import type { Cards, Head } from "./cards";
 import { findSecretLike } from "./secret-guard";
 import { ShownNotes, noteKey } from "./shown";
+import { MAX_LISTED, MIN_NOTE_CHARS, type ListJudge } from "./judge";
 import { FOCUS_KINDS, hasTopic, type TopicModel } from "./topics";
 
 const AUTO_RECALL_TIMEOUT_MS = 8000;
@@ -126,6 +127,8 @@ export interface AutoDeps {
   facts: FactsStore;
   /** Names the topic of a message. Without it the search knows no topics. */
   topics?: TopicModel;
+  /** Picks the notes to show from the whole list. Without it, or while it is down, the floors above and `topics` do. */
+  judge?: ListJudge;
   /** Shows each read and write in the thread. */
   cards: Cards;
   /** Limits on recalls per thread. Tests make them small; the plugin uses the defaults. */
@@ -461,6 +464,35 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     return score >= Math.max(c.minReranker, bare ? c.minRerankerShortNote : 0, scope === "unscoped" ? c.minRerankerNoProject : 0);
   }
 
+  const SCOPE_NAMES = { project: "этот проект", unscoped: "без проекта", foreign: "другой проект", thread: "" } as const;
+  const briefKey = (r: { id?: string | null; text: string }) => `line|${noteKey(r)}`;
+
+  /** The judge sees notes of every project: it can tell whether they are about the same thing. Null when it is off or down. */
+  async function judgeList(threadId: string, text: string, data: Recalled, topic: string | null) {
+    if (!deps.judge?.isOn()) return null;
+    const projectId = deps.facts.get(threadId)?.projectId;
+    const scopeOf = (r: NonNullable<Recalled["results"]>[number]) => noteScope(r, data.source_facts, projectId, threadId);
+    const all = topicFirst(
+      (data.results ?? []).filter((r) => r.text.length >= MIN_NOTE_CHARS && scopeOf(r) !== "thread" && !findSecretLike(r.text)),
+      data.source_facts,
+      topic,
+    );
+    const judged = all.filter((r) => !shown.has(threadId, noteKey(r))).slice(0, MAX_LISTED);
+    const clean = (value = "") => (findSecretLike(value) ? "" : value);
+    const verdict = await deps.judge.pick(
+      threadId,
+      { title: clean(titles.get(threadId)), last: clean(lastAnswers.get(threadId)), message: text },
+      judged.map((r) => ({ text: r.text, scope: SCOPE_NAMES[scopeOf(r)], saved: r.mentioned_at })),
+    );
+    if (!verdict) return null;
+    const lines = verdict.disputed.map((i) => judged[i]!).filter((r) => !shown.has(threadId, briefKey(r)));
+    return {
+      all,
+      judged,
+      picked: [...verdict.agreed.map((i) => ({ ...judged[i]!, brief: false })), ...lines.map((r) => ({ ...r, brief: true }))],
+    };
+  }
+
   function topicFirst(notes: NonNullable<Recalled["results"]>, sourceFacts: Recalled["source_facts"], topic: string | null) {
     if (!topic) return notes;
     const rank = (r: (typeof notes)[number]) => (r.scores?.reranker ?? 0) + (hasTopic(r, sourceFacts, topic) ? TOPIC_BOOST : 0);
@@ -476,6 +508,17 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       if (t.length > best.length && !findSecretLike(t)) best = t;
     }
     return best.length > r.text.length ? best.replace(/\s+/g, " ").slice(0, NOTE_CONTEXT_CHARS) : "";
+  }
+
+  /** The way without the list judge: floors for the score, then the decision model on each note alone. */
+  async function judgeOneByOne(threadId: string, text: string, data: Recalled, topic: string | null, best: number) {
+    const projectId = deps.facts.get(threadId)?.projectId;
+    const short = text.length < deps.cfg().shortQueryChars;
+    const all = topicFirst((data.results ?? []).filter((r) => relevant(r, data.source_facts, projectId, threadId, short, topic)), data.source_facts, topic);
+    const judged = all.filter((r) => !shown.has(threadId, noteKey(r))).slice(0, MAX_JUDGED);
+    const title = titles.get(threadId) ?? "";
+    const helpful = (await deps.topics?.helpful(findSecretLike(title) ? "" : title, text, judged)) ?? judged.filter((r) => (r.scores?.reranker ?? 1) * best >= MIN_UNJUDGED);
+    return { all, judged, picked: helpful.map((r) => ({ ...r, brief: false })) };
   }
 
   /** The recall part of a row's block, or null when it has none. Logs why not. */
@@ -529,19 +572,13 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     } finally {
       release();
     }
-    const projectId = deps.facts.get(entry.threadId)?.projectId;
     const found = data.results ?? [];
-    const short = text.length < deps.cfg().shortQueryChars;
-    const kept = found.filter((r) => relevant(r, data.source_facts, projectId, entry.threadId, short, topic));
-    const all = topicFirst(kept, data.source_facts, topic);
+    const list = (await judgeList(entry.threadId, text, data, topic)) ?? (await judgeOneByOne(entry.threadId, text, data, topic, best));
+    const { all, judged, picked } = list;
     const dropped = found.length - all.length;
-    const unseen = all.filter((r) => !shown.has(entry.threadId, noteKey(r)));
-    const repeats = all.length - unseen.length;
-    const judged = unseen.slice(0, MAX_JUDGED);
-    const title = titles.get(entry.threadId) ?? "";
-    const helpful = (await deps.topics?.helpful(findSecretLike(title) ? "" : title, text, judged)) ?? judged.filter((r) => (r.scores?.reranker ?? 1) * best >= MIN_UNJUDGED);
-    const useless = judged.length - helpful.length;
-    const candidates = helpful.slice(0, AUTO_RECALL_MAX_RESULTS);
+    const repeats = all.filter((r) => shown.has(entry.threadId, noteKey(r))).length;
+    const useless = judged.length - picked.length;
+    const candidates = picked.slice(0, AUTO_RECALL_MAX_RESULTS);
     const note = [topic ? `Тема: ${topic}` : "", useless > 0 ? `Не по делу, агенту не отдано: ${useless}` : ""].filter(Boolean).join(". ");
     const card = { ...RECALL_CARD, request: query, note };
     if (candidates.length === 0) {
@@ -564,7 +601,7 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     );
     // Only notes that are in the block count as given. The ones the ceiling cut may come next time.
     // Counted before the update: a row recalled at the same moment must not pick them too.
-    const given = shown.add(entry.threadId, candidates.slice(0, block.shown).map(noteKey));
+    const given = shown.add(entry.threadId, candidates.slice(0, block.shown).map((r) => (r.brief ? briefKey(r) : noteKey(r))));
     return {
       text: block.text,
       given,

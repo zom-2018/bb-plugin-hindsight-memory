@@ -90,6 +90,9 @@ and limited to letters, digits and `._:@/+-`.
 | `minRerankerShortNote` | `0.5` | auto-recall: the same floor for an observation under 60 characters with no source text |
 | `minRerankerNoProject` | `0.5` | auto-recall: the same floor for a note that names no project (wiki, imports, other clients); above 1 keeps them out |
 | `topicApiUrl` | empty | System One decision model that names the topic of a message and leaves out notes that do not help with it; empty: search without it |
+| `judgeApiUrl` | empty | OpenAI-compatible API (such as `https://host/v1`) whose models pick the notes to show; empty: the floors and `topicApiUrl` decide |
+| `judgeApiKey` | empty | key of that API, stored as a secret |
+| `judgeModels` | empty | model ids, comma separated; each one votes |
 | `minRerankerSameTopic` | `0.7` | auto-recall: the same floor for a note of another project on the message's topic, and for any note only the topic search found |
 | `activeRecall` | `false` | answer the Pi helper (see Topics and moments) |
 | `skipRetainPlugins` | empty | auto-retain: plugin ids, comma separated, whose threads are not saved |
@@ -105,7 +108,7 @@ Both are off by default. Switch them on with
 user's message with `message.dispatch`, recalls memory on `message.queued`,
 adds it to the queued message as an agent-only block (the agent sees it, the
 person does not), and asks core to dispatch again. Every failure sends the
-message on without memory. The message waits for the recall (at most 8 s) and
+message on without memory. The message waits for the recall (at most 8 s, and 4 s more for the list judge) and
 shows as a queued card meanwhile. Steers, agent and system messages, and
 "Send now" are not enriched. Auto-recall keeps a note when every raw fact
 behind it comes from the current BB project. A note whose facts all come from
@@ -116,6 +119,15 @@ none of those. Notes of another project
 come only when they are on the message's topic (see Topics and moments). An observation built from
 several facts can conflate decisions from different dates. Use the manual
 tools when you need to search across projects.
+
+**List judge.** With `judgeApiUrl` and `judgeModels` set, language models pick the
+notes instead of the project rule and the floors above. Each gets up to 30 found notes of any
+project as one list, with the thread title, the end of the last answer and the message, and
+chooses at most 5, often none. A note all of them chose is shown whole, a note
+only some chose is cut to 160 characters. Notes under 80 characters are never offered.
+A model has 4 s; without its vote the others decide, and without any vote the rules above do.
+This sends the message and the found notes to that API, so choose one you trust with the
+whole bank. Requests use `reasoning_effort: "none"`.
 
 The block stays in the thread's context for good, so it is kept small. It is
 cut to 3000 characters (lowest ranked notes go first, a line says how many were

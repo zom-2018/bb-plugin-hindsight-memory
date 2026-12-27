@@ -84,6 +84,15 @@ describe("auto-recall with a list judge", () => {
     expect(blocks(second)[0]).not.toContain("Чужая заметка");
   });
 
+  it("asks to name the task before picking, and does not take the numbers of the task for notes", async () => {
+    serve([{ id: "a", text: `Нулевая заметка ${LONG}` }, { id: "b", text: `Первая заметка ${LONG}`, reranker: 0.4 }], { one: '{"task":"добавить пункты 1 и [1]","show":[0]}', two: '{"task":"то же","show":[0]}' });
+    const harness = await load();
+    await send(harness, "Проверь настройку резервного копирования");
+    expect(blocks(harness)[0]).toContain("Нулевая заметка");
+    expect(blocks(harness)[0]).not.toContain("Первая заметка");
+    expect(asked()[0].body.messages[0].content).toContain('{"task":"...","show":[номера]}');
+  });
+
   it("counts a vote for one note written without the brackets", async () => {
     serve([{ id: "a", text: `Нужная заметка ${LONG}` }], { one: '{"show":0}', two: [] });
     const harness = await load();

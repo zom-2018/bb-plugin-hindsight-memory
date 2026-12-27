@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.0
+
+- The judges first name what the assistant has to do after the message, then pick the notes for that. "1 is done, add 2-4" found nothing before: nobody had said what 2-4 are. On the 100 labelled messages a note both labels call useful now reaches 41 of 49 messages instead of 35; the share of useful ones among notes shown whole goes from 62% to 56%, and an answer takes about 0.3 s longer. A rule to take only the later of two contradicting notes was tried and dropped: one model then picked nothing.
+
 ## 0.15.0
 
 - Saved messages carry their time. Without it, facts of earlier turns that the server read again with a new one were dated today.

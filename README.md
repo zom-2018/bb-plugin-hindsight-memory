@@ -8,7 +8,7 @@ reads and writes the same memory.
 ## Requirements
 
 - bb 0.50 or newer.
-- A Hindsight server (API v1.3 or newer) that the machine running bb can reach.
+- A Hindsight server (1.4.1 or newer, with sessions on) that the machine running bb can reach.
   The plugin does not start one.
 - Retain and reflect send text to the LLM providers that your Hindsight server
   uses. See Safety.
@@ -164,19 +164,23 @@ version it was told about. If bb still refuses the update, it reads the message
 again and retries once, only when the message changed, still waits for this
 plugin and has no block yet. Anything else sends the message on without memory.
 
-**autoRetain.** When a turn finishes (`thread.idle`), the turn is saved as one
-entry, appended to a per-thread document:
+**autoRetain.** When a turn finishes (`thread.idle`), the turn is appended to the
+thread's Hindsight session (`POST /v1/default/banks/{bank}/sessions/{thread id}`):
+the opening message (rows of a grouped dispatch: all of them, in order), the
+steers (up to 5, each cut to 1500 characters) and the final answer. Every message
+carries its own time and an id, so facts of a thread that runs for days get the
+right day, and a repeated append saves nothing twice. The server writes the
+session into a document named after the thread.
+
+Set these on the server, or the turns are refused or saved only every tenth:
 
 ```
-User (2026-12-27 08:05 UTC): <opening message>            (rows of a grouped dispatch: all of them, in order)
-
-User (steer): <steer>              (up to 5, each cut to 1500 characters)
-
-Assistant (2026-12-27 08:31 UTC): <final answer>
+HINDSIGHT_API_ENABLE_SESSIONS=true
+HINDSIGHT_API_SESSION_SAVE_EVERY_TURNS=1
 ```
 
-The times matter: Hindsight dates an appended turn as a whole and reads the
-end of the thread again with it, so undated old messages got the new day.
+The server puts a `REF-ID: <document>` line at the top of the document. If the
+bank's `retain_mission` asks to preserve it, the line ends up in facts.
 
 The opening message is cut to 4000 characters and the answer to 10000. A
 child thread saves its answers without the opening message, which is the brief

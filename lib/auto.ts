@@ -12,10 +12,12 @@
 // Auto-retain. A turn is what the user said (the opening message, or the rows of
 // one grouped dispatch), the steers that joined it, and the final answer.
 // `message.dispatch` and `message.dispatched` collect the user's text,
-// `thread.idle` pairs it with the assistant's answer and saves the turn.
+// `thread.idle` pairs it with the assistant's answer and appends the turn to the
+// thread's session on the server (Hindsight 1.4.1 or newer), every message with its
+// own time: facts from a thread of several days get the right day.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Breaker, isServerDown } from "./breaker";
-import { withClient, type HindsightConnection } from "./hindsight-client";
+import { callBank, withClient, type HindsightConnection } from "./hindsight-client";
 import { KeyedLimiter } from "./limit";
 import { errorFields, kv } from "./log";
 import { MAX_BLOCK_CHARS, formatMemoryBlock, hasMemoryBlock, visibleText } from "./prompt";
@@ -143,9 +145,6 @@ interface Turn {
   model?: string;
   reasoning?: string;
 }
-
-/** Hindsight dates an appended turn as a whole and reads the end of the thread again with it: undated old messages got the new day. */
-const utc = (at: number) => `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
 type DispatchKind = "start-turn" | "join-turn";
 
@@ -735,11 +734,15 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
     }
     const userPart = turn.opening.join("\n\n").slice(0, MAX_USER_CHARS);
     const steers = turn.steers.slice(0, MAX_STEERS).map((s) => s.slice(0, MAX_STEER_CHARS));
-    const content = [
-      ...(followUp ? [] : [`User (${utc(turn.startedAt)}): ${userPart}`]),
-      ...steers.map((s) => `User (steer): ${s}`),
-      `Assistant (${utc(Date.now())}): ${answer}`,
-    ].join("\n\n");
+    const at = new Date(turn.startedAt).toISOString();
+    // The id makes a repeated append harmless: the server skips a message it already has.
+    const message = (id: string, role: "user" | "assistant", content: string, timestamp = at) => ({ id: `${turn.startedAt}:${id}`, role, content, timestamp });
+    const messages = [
+      ...(followUp ? [] : [message("user", "user", userPart)]),
+      ...steers.map((s, i) => message(`steer${i}`, "user", s)),
+      message("answer", "assistant", answer, new Date().toISOString()),
+    ];
+    const content = messages.map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`).join("\n\n");
     const leak = findSecretLike([...turn.opening, ...turn.steers, ...answers].join("\n"));
     if (leak) {
       bb.log.warn(`auto-retain: skipped ${kv({ ...who, reason: "secret", kind: leak })}`);
@@ -755,21 +758,24 @@ export function registerAuto(bb: BbPluginApi, deps: AutoDeps) {
       reasoning: turn.reasoning,
     });
     try {
-      await deps.cards.write(thread.id, "answer", { title: "Ход треда сохранён в память", request: content }, thread.id, (card) => withClient(deps.conn(), (client, signal) =>
-        client.retain(deps.cfg().bankId, content, {
-          documentId: thread.id,
-          updateMode: "append",
-          context: "bb thread",
-          tags: ["source:bb", "auto"],
-          metadata: { ...metadata, ...card },
-          // One shared pool of observations: the origin stays on the raw facts.
-          observationScopes: "shared",
-          // The bank's dialogue extraction rules: fewest facts, final outcome only.
-          strategy: "conversation",
-          async: true,
-          signal,
+      await deps.cards.write(thread.id, "answer", { title: "Ход треда сохранён в память", request: content }, thread.id, (card) =>
+        callBank<object>(deps.conn(), `sessions/${encodeURIComponent(thread.id)}`, {
+          messages,
+          turn_end: true,
+          session: {
+            document_id: thread.id,
+            context: "bb thread",
+            tags: ["source:bb", "auto"],
+            metadata: { ...metadata, ...card },
+            // One shared pool of observations: the origin stays on the raw facts.
+            observation_scopes: "shared",
+            // The bank's dialogue extraction rules: fewest facts, final outcome only.
+            strategy: "conversation",
+            thoughts: false,
+            drop_saved_turns: true, // the text stays in the document
+          },
         }),
-      ));
+      );
       bb.log.info(
         `auto-retain: saved ${kv({ ...who, harness: thread.providerId, ...(followUp ? { follow_up: true } : {}), chars: content.length, user_chars: userPart.length, steers: steers.length, answer_chars: answer.length, ...(answers.length > 1 ? { answers: answers.length } : {}), ms: Date.now() - started })}`,
       );

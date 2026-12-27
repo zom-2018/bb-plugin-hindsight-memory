@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { cardsContract, type MemoryCard } from "./cards-contract";
-import { withClient, type HindsightConnection } from "./hindsight-client";
+import { callBank, withClient, type HindsightConnection } from "./hindsight-client";
 import { errorFields, kv } from "./log";
 
 const MAX_CARDS = 200; // shortcut: only the newest cards of a thread are shown, page them when a thread needs more
@@ -19,6 +19,7 @@ const MAX_ITEM_CHARS = 2000;
 const MAX_ITEMS = 50;
 const KEEP_MS = 90 * 86_400_000;
 const ASK_TIMEOUT_MS = 4000;
+const SAVE_STARTS_MS = 5000; // the server may start a save before its card is written
 const CHANNEL = "memory-card";
 
 type Message = { messageSeq: number; role: "user" | "assistant" };
@@ -91,7 +92,7 @@ export class Cards {
     const add = (data: Partial<Data>) => this.add(id, threadId, place, { write: true, items: [], note: "", status: "pending", ...shown, ...data });
     try {
       const value = await retain({ card_id: id }, documentId);
-      await add({ operationId: value.operation_id ?? undefined, documentId, ...(value.operation_id ? {} : { status: "done" }) });
+      await add({ operationId: value.operation_id ?? undefined, documentId });
       return value;
     } catch (err) {
       await add({ status: "failed" });
@@ -125,18 +126,23 @@ export class Cards {
     }));
   }
 
+  /** How the server's own save of a session turn went: the first save of its document after the card. */
+  private async sessionSave(conn: HindsightConnection, documentId: string | undefined, at: number): Promise<string | undefined> {
+    const { operations } = await callBank<{ operations: Array<{ document_id: string | null; status: string; created_at: string }> }>(conn, "operations?type=batch_retain&limit=100");
+    const later = operations.filter((o) => Date.parse(o.created_at) > at - SAVE_STARTS_MS); // newest first
+    // All 100 are newer than the card: its save is further back, so it is long over.
+    return later.length === 100 ? "completed" : later.filter((o) => o.document_id === documentId).at(-1)?.status;
+  }
+
   /** The server takes the facts out of a saved text later. Once it is done, the card keeps them. */
   private async settle(row: Row): Promise<Data> {
     const data = JSON.parse(row.data) as Data;
-    if (data.status !== "pending" || !data.operationId) return data;
+    if (data.status !== "pending") return data;
     try {
       const conn = { ...this.conn(), timeoutMs: ASK_TIMEOUT_MS };
-      const response = await fetch(`${conn.apiUrl.replace(/\/+$/, "")}/v1/default/banks/${encodeURIComponent(conn.bankId)}/operations/${encodeURIComponent(data.operationId)}`, {
-        headers: conn.apiKey ? { authorization: `Bearer ${conn.apiKey}` } : {},
-        signal: AbortSignal.timeout(ASK_TIMEOUT_MS),
-      });
-      if (!response.ok) return data;
-      const { status } = (await response.json()) as { status?: string };
+      const status = data.operationId
+        ? (await callBank<{ status?: string }>(conn, `operations/${encodeURIComponent(data.operationId)}`)).status
+        : await this.sessionSave(conn, data.documentId, row.at);
       if (status === "failed" || status === "cancelled" || status === "not_found") data.status = "failed";
       if (status === "completed") {
         const facts = await withClient(conn, (client, signal) =>

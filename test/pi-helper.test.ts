@@ -51,6 +51,11 @@ describe("commandsOf", () => {
     // Live: hints were looked up for "rtk" and for the 1 of 2>&1.
     ["rtk glab mr list 2>&1 | rtk proxy tail -5", ["glab", "tail"]],
     ["foo a >&2 && bar &> /tmp/x; baz 2>/dev/null", ["foo", "bar", "baz"]],
+    // Live: hints were looked up for "n", "-A42", "exclusive", "ts" and "done", all cut out of quotes, braces and loops.
+    ["gh repo view x 2>&1; printf '\\nStatus: a|b\\n' -A42; git remote -v # don't; stop", ["gh", "printf", "git"]],
+    ["grep -vE 'sessions|exclusive|fail' a | head; ls vite.config.{js,ts}", ["grep", "head", "ls"]],
+    ["for f in a b; do : > \"$f\"; done; ssh -p 22 nuc 'bash -lc \"command -v glab\"; ls x'", ["bash", "command", "ssh", "ls"]],
+    ["note() { echo \"$1 $(bb status)\"; }; note 'a; b'", ["bb", "echo"]],
   ])("takes no words of a script or a file for commands: %s", (command, expected) => {
     expect(commandsOf(command)).toEqual(expected);
   });
@@ -79,6 +84,14 @@ describe("Pi helper", () => {
     expect((await h.call("rsync -a --delete a/ b/")).reason).toContain("стёр файлы");
     expect(await h.call("rsync -a --delete a/ b/")).toBeUndefined();
     expect(await helper(null).call("rsync -a --delete a/ b/")).toBeUndefined();
+  });
+
+  it("asks memory only about a command that can have failed: the last statement, or one the error names", async () => {
+    const asks = async (command: string) => { const h = helper(); await h.result(command, true); return h.asked.filter((a) => a.moment === "failed").map((a) => a.tool); };
+    expect(await asks("gog auth list; grep x missing")).toEqual([]);
+    expect(await asks("gog auth list && grep x missing")).toEqual(["gog"]);
+    expect(await asks("keyring unlock; grep x missing")).toEqual(["keyring"]);
+    expect(await asks("set -e; gog auth list; grep x missing")).toEqual(["gog"]);
   });
 
   it("adds notes to a failed run once per tool, skips ordinary tools, and asks to save a card when it works later", async () => {

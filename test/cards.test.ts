@@ -73,19 +73,25 @@ describe("memory cards", () => {
     expect(await cards(harness)).toMatchObject([{ status: "done", items: ["Копия каждую ночь"] }]);
   });
 
-  it("puts the saved turn under its answer", async () => {
+  it("puts the saved turn under its answer, and finds the server's own save of it", async () => {
     let facts: object[] = [];
+    const operations = [{ operation_id: "old", document_id: "thread-1", status: "completed", created_at: "2026-01-01T00:00:00Z" }] as object[];
     mock.reply((r) => ({ body: r.path.includes("/memories/list") ? { items: facts, total: 2, limit: 100, offset: 0 }
-      : { success: true, bank_id: BANK, items_count: 1, async: true, operation_id: "op-1", status: facts.length ? "completed" : "pending" } }));
+      : r.path.includes("/operations") ? { operations } : { thoughts: [], checking: false } }));
     const harness = await load({ autoRetain: true });
     await runHook(harness, dispatchCtx({ thread: idleThread() }));
     outline.push({ messageSeq: 30, role: "user" }, { messageSeq: 40, role: "assistant" });
     await finishTurn(harness, "Копия настроена, проверил восстановление на пустой базе.");
     const [card] = await cards(harness);
-    expect(card).toMatchObject({ anchorSeq: 40, write: true, status: "pending" });
+    expect(card).toMatchObject({ anchorSeq: 40, write: true, status: "pending" }); // the save of an earlier turn is not this one
     expect(card.request).toContain("Копия настроена");
     // The server took an earlier turn apart again and gave its facts this card's id too.
     facts = ["Копия базы настроена, восстановление проверено", "Правила классификации записей изменены владельцем"].map((text, i) => ({ id: `${i}`, text, metadata: { card_id: card.id } }));
+    operations.unshift(
+      { operation_id: "next", document_id: "thread-1", status: "pending", created_at: new Date(Date.now() + 5000).toISOString() },
+      { operation_id: "other", document_id: "thread-2", status: "failed", created_at: new Date().toISOString() },
+      { operation_id: "own", document_id: "thread-1", status: "completed", created_at: new Date().toISOString() },
+    );
     const [done] = await cards(harness);
     expect(done).toMatchObject({ status: "done", items: ["Копия базы настроена, восстановление проверено"] });
     expect(done.note).toContain("Ещё фактов: 1");

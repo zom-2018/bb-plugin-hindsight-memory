@@ -27,7 +27,7 @@ const MIN_UNTYPED = 0.5;
 const ORDINARY = [
   "grep", "rg", "ls", "cat", "cd", "find", "test", "[", "diff", "head", "tail", "sed", "awk", "echo", "printf", "which", "command", "type",
   "true", "false", "sleep", "kill", "pkill", "pgrep", "mkdir", "cp", "mv", "rm", "touch", "wc", "sort", "uniq", "cut", "tr", "tee", "xargs", "date", "jq", "for", "while", "if", "set",
-  "export", "source", "node", "python", "python3", "vitest", "pytest", "tsc", "npm", "npx", "pnpm", "cargo", "make",
+  "export", "source", "exit", "return", "read", "wait", "trap", "local", "unset", "pwd", "ps", "df", "du", "stat", "id", "readlink", "ln", "chmod", "node", "python", "python3", "vitest", "pytest", "tsc", "npm", "npx", "pnpm", "cargo", "make",
   "git", "curl", "ssh", "bash", "sh", "zsh",
 ];
 

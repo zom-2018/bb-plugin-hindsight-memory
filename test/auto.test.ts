@@ -11,7 +11,7 @@ import {
   runHook,
   startMockApi,
   textBlock,
-  untimed, updateOk,
+  said, updateOk,
   type MockApi,
 } from "./helpers";
 
@@ -248,15 +248,12 @@ describe("auto-retain", () => {
 
     expect(errors).toEqual([]);
     expect(mock.requests).toHaveLength(1);
-    expect(mock.requests[0].path).toBe(`/v1/default/banks/${BANK}/memories`);
-    const item = mock.requests[0].body.items[0];
-    expect(item.content).toContain(USER_TEXT);
-    expect(item.content).toContain("Создал расписание pg_dump на 03:00.");
-    expect(item.document_id).toBe("thread-1");
-    expect(item.tags).toEqual(expect.arrayContaining(["source:bb", "auto"]));
-    expect(item.metadata).toMatchObject({ harness: "pi-bolt" });
-    expect(mock.requests[0].body.async).toBe(true);
-    expect(JSON.stringify(mock.requests[0].body)).toContain("append");
+    expect(mock.requests[0].path).toBe(`/v1/default/banks/${BANK}/sessions/thread-1`);
+    const { messages, turn_end, session } = mock.requests[0].body;
+    expect(messages).toMatchObject([{ role: "user", content: USER_TEXT }, { role: "assistant", content: "Создал расписание pg_dump на 03:00." }]);
+    expect(turn_end).toBe(true); // the server saves a turn only when it is told that it ended
+    expect(session).toMatchObject({ document_id: "thread-1", strategy: "conversation", observation_scopes: "shared", thoughts: false, metadata: { harness: "pi-bolt" } });
+    expect(session.tags).toEqual(["source:bb", "auto"]);
   });
 
   it("saves one turn once: a second idle without a new message sends nothing", async () => {
@@ -310,7 +307,7 @@ describe("auto-retain", () => {
     await finishTurn(harness, report);
 
     expect(mock.requests).toHaveLength(1);
-    expect(untimed(mock.requests[0].body.items[0].content)).toBe(`Assistant: ${report}`);
+    expect(said(mock.requests[0])).toBe(`Assistant: ${report}`);
   });
 
   it("pairs a message sent during a running turn with its own answer, not the earlier one", async () => {
@@ -332,7 +329,7 @@ describe("auto-retain", () => {
     await finishTurn(harness, "ответ на второе сообщение");
 
     expect(mock.requests).toHaveLength(1);
-    const content = mock.requests[0].body.items[0].content as string;
+    const content = said(mock.requests[0]);
     expect(content).toContain(second);
     expect(content).toContain("ответ на второе сообщение");
     expect(content).not.toContain("ответ на первое сообщение");
@@ -351,7 +348,7 @@ describe("auto-retain", () => {
     });
     await finishTurn(harness, "ответ");
 
-    expect(mock.requests[0].body.items[0].content).not.toContain("секрет памяти");
+    expect(said(mock.requests[0])).not.toContain("секрет памяти");
   });
 
   it("does not throw into bb when Hindsight is down", async () => {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.0
+
+- Auto-retain saves turns through Hindsight sessions instead of plain retains. Needs Hindsight 1.4.1 or newer with `HINDSIGHT_API_ENABLE_SESSIONS=true` and `HINDSIGHT_API_SESSION_SAVE_EVERY_TURNS=1`. On ten real threads of several days every fact matched to a message got the right day (84 of 84) instead of 85%, and fewer facts had an error. Threads begun before the update go on in the same document.
+- The Pi helper takes the right command name out of a shell line. It used to cut names out of quotes, comments, loops and braces: hints after about half of the checked failures were looked up for "n", "done" or "-A42". It now also asks only about a command that can have failed: one the error names, or one of the last statement (any of them under `set -e`).
+
 ## 0.17.0
 
 - The first message of a new thread gets a short summary instead of single notes (`autoReflect`, `briefModel`). One model writes it from up to 50 notes that recall finds, with a second search by kinds for what was decided and where things stopped. Every point must name its notes; the plugin shows the days they were saved and drops a point that names none. When there is nothing to say or the model fails, the picked notes go out as usual. On 48 first messages of real threads 33 got a summary, 20 of those both checking models called needed and 1 off the subject; the model took 2.5 s in the middle case. About one point in nine was not exact, so the block says to check facts.

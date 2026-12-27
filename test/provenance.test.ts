@@ -171,7 +171,7 @@ describe("auto-retain: shared scopes and provenance metadata", () => {
 
     await finishTurn(harness, "готово");
 
-    expect(mock.requests[0].body.items[0].strategy).toBe("conversation");
+    expect(mock.requests[0].body.session.strategy).toBe("conversation");
   });
 
   it("sends the shared scope and the full provenance of the turn", async () => {
@@ -183,7 +183,7 @@ describe("auto-retain: shared scopes and provenance metadata", () => {
 
     await finishTurn(harness, "готово");
 
-    const item = mock.requests[0].body.items[0];
+    const item = mock.requests[0].body.session;
     expect(item.observation_scopes).toBe("shared");
     expect(item.tags).toEqual(expect.arrayContaining(["source:bb", "auto"]));
     expect(item.metadata).toEqual({
@@ -203,7 +203,7 @@ describe("auto-retain: shared scopes and provenance metadata", () => {
 
     await finishTurn(harness, "готово");
 
-    const meta = mock.requests[0].body.items[0].metadata;
+    const meta = mock.requests[0].body.session.metadata;
     expect(meta).not.toHaveProperty("machine");
     expect(meta).not.toHaveProperty("model");
     expect(meta).not.toHaveProperty("reasoning");
@@ -220,7 +220,7 @@ describe("auto-retain: shared scopes and provenance metadata", () => {
 
     await finishTurn(harness, "ответ");
 
-    expect(mock.requests[0].body.items[0].metadata).toMatchObject({ model: "model-A", reasoning: "low" });
+    expect(mock.requests[0].body.session.metadata).toMatchObject({ model: "model-A", reasoning: "low" });
   });
 
   it("gives each turn its own model", async () => {
@@ -230,7 +230,7 @@ describe("auto-retain: shared scopes and provenance metadata", () => {
     await runHook(harness, dispatchCtx({ thread: idleThread(), ...host, ...exec("model-B", "high") }));
     await finishTurn(harness, "ответ 2");
 
-    expect(mock.requests.map((r) => r.body.items[0].metadata.model)).toEqual(["model-A", "model-B"]);
+    expect(mock.requests.map((r) => r.body.session.metadata.model)).toEqual(["model-A", "model-B"]);
   });
 
   it("takes model and reasoning from the queued row when the message was held behind a running turn", async () => {
@@ -251,7 +251,7 @@ describe("auto-retain: shared scopes and provenance metadata", () => {
     });
     await finishTurn(harness, "ответ");
 
-    expect(mock.requests[0].body.items[0].metadata).toMatchObject({
+    expect(mock.requests[0].body.session.metadata).toMatchObject({
       model: "row-model",
       reasoning: "medium",
       machine: "exec-host",
@@ -268,7 +268,7 @@ describe("auto-retain: shared scopes and provenance metadata", () => {
 
     await finishTurn(harness, "ответ", idleThread({ providerId: "codex", projectId: "proj-from-thread" }));
 
-    expect(mock.requests[0].body.items[0].metadata).toMatchObject({
+    expect(mock.requests[0].body.session.metadata).toMatchObject({
       harness: "codex",
       project_id: "proj-from-thread",
       thread_id: "thread-1",

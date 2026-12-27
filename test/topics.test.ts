@@ -151,8 +151,8 @@ describe("auto-retain", () => {
       await runHook(harness, dispatchCtx({ thread, input: { blocks: [textBlock(MESSAGE)], text: MESSAGE } }));
       await finishTurn(harness, "Готово, исправил", thread);
     }
-    const saved = mock.requests.filter((r) => r.method === "POST" && r.path.endsWith("/memories"));
-    expect(saved.map((r) => r.body.items[0].document_id)).toEqual(["t-own"]);
+    const saved = mock.requests.filter((r) => r.path.includes("/sessions/"));
+    expect(saved.map((r) => r.body.session.document_id)).toEqual(["t-own"]);
   });
 });
 

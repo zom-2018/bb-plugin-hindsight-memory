@@ -158,8 +158,9 @@ export function queuedUs(id = "q1", extra: Parameters<typeof makeQueueEntry>[0] 
   });
 }
 
-/** The saved text without the times the plugin puts on every message. */
-export const untimed = (content: string) => content.replace(/ \(\d{4}-\d\d-\d\d \d\d:\d\d UTC\):/g, ":");
+/** What one auto-retain request saved, as "User: ..." and "Assistant: ..." blocks. */
+export const said = (request: { body: any }): string =>
+  request.body.messages.map((m: { role: string; content: string }) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`).join("\n\n");
 
 export const updateOk = { queuedMessages: { update: async () => ({}) } };
 

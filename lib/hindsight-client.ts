@@ -51,3 +51,19 @@ export async function withClient<T>(
     throw new HindsightError("Hindsight API недоступен: соединение не установлено или прервано.");
   }
 }
+
+/** A call to the bank that the client above does not have: sessions and the list of operations. */
+export async function callBank<T>(conn: HindsightConnection, path: string, body?: object): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${conn.apiUrl.replace(/\/+$/, "")}/v1/default/banks/${encodeURIComponent(conn.bankId)}/${path}`, {
+      ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+      headers: { "content-type": "application/json", "user-agent": USER_AGENT, ...(conn.apiKey ? { authorization: `Bearer ${conn.apiKey}` } : {}) },
+      signal: AbortSignal.timeout(conn.timeoutMs),
+    });
+  } catch (err) {
+    throw new HindsightError((err as Error).name === "TimeoutError" ? `timeout after ${conn.timeoutMs} ms` : "Hindsight API недоступен: соединение не установлено или прервано.");
+  }
+  if (!response.ok) throw new HindsightError(`Hindsight API ответил ${response.status}.`, response.status);
+  return (await response.json()) as T;
+}

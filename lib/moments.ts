@@ -75,7 +75,7 @@ const TITLES = {
 
 type Card = { tool: string; machine: string | null; text: string };
 
-export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: boolean; bankId: string }; conn(): HindsightConnection; machine(threadId: string): string | undefined; cards: Cards; topics: TopicModel }) {
+export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: boolean; bankId: string; skipCards: string }; conn(): HindsightConnection; machine(threadId: string): string | undefined; cards: Cards; topics: TopicModel }) {
   let cached: { at: number; bankId: string; cards: Card[] } | null = null;
   const conn = () => ({ ...deps.conn(), timeoutMs: TIMEOUT_MS });
 
@@ -91,6 +91,15 @@ export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: 
     }
     cached = { at: Date.now(), bankId, cards: found };
     return found;
+  }
+
+  /** A plugin that tells its threads the exact commands of a tool gains nothing from a card that stops the first of them. */
+  async function cardsFor(threadId: string): Promise<Card[]> {
+    const skip = deps.cfg().skipCards.split(",").map((pair) => pair.trim()).filter(Boolean);
+    const all = await cards();
+    if (skip.length === 0) return all;
+    const plugin = await bb.sdk.threads.get({ threadId }).then((thread) => thread.originPluginId, () => null);
+    return all.filter((c) => !skip.includes(`${plugin}:${c.tool}`));
   }
 
   type Note = { text: string; type?: string | null; mentioned_at?: string | null; tags?: string[] | null };
@@ -126,7 +135,7 @@ export function registerMoments(bb: BbPluginApi, deps: { cfg(): { activeRecall: 
       const rules = { enabled: deps.cfg().activeRecall, machine: deps.machine(threadId) ?? null, ordinary: ORDINARY, risky: RISKY };
       if (!rules.enabled) return { ...rules, cards: [] };
       try {
-        return { ...rules, cards: await cards() };
+        return { ...rules, cards: await cardsFor(threadId) };
       } catch (err) {
         bb.log.warn(`moments: no run cards ${kv(errorFields(err))}`);
         return { ...rules, cards: [] };

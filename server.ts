@@ -132,6 +132,11 @@ export default async function plugin(bb: BbPluginApi) {
       label: "Auto-retain: do not save threads started by these plugins (ids, comma separated)",
       default: "",
     },
+    skipCards: {
+      type: "string",
+      label: "Pi helper: leave out a tool's run card in threads started by a plugin (plugin:tool, comma separated)",
+      default: "",
+    },
     shortQueryChars: {
       type: "number",
       label: "Auto-recall: a message shorter than this is searched with the thread title and last answer",

@@ -97,6 +97,7 @@ and limited to letters, digits and `._:@/+-`.
 | `minRerankerSameTopic` | `0.7` | auto-recall: the same floor for a note of another project on the message's topic, and for any note only the topic search found |
 | `activeRecall` | `false` | answer the Pi helper (see Topics and moments) |
 | `skipRetainPlugins` | empty | auto-retain: plugin ids, comma separated, whose threads are not saved |
+| `skipCards` | empty | Pi helper: `plugin:tool` pairs, comma separated; the tool's run card does not stop threads started by that plugin |
 | `shortQueryChars` | `40` | auto-recall: a shorter message is searched with the thread title and the end of the last answer |
 | `minFollowUpChars` | `240` | auto-retain: shortest answer saved from a turn no user message started |
 

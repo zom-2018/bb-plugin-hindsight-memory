@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.1
+
+- `skipCards` leaves out the run card of a tool in the threads of a plugin, written as `plugin:tool`. For a plugin whose instructions already hold the exact commands: the card about another option of the tool only made its threads run the first command twice.
+
 ## 0.18.0
 
 - Auto-retain saves turns through Hindsight sessions instead of plain retains. Needs Hindsight 1.4.1 or newer with `HINDSIGHT_API_ENABLE_SESSIONS=true` and `HINDSIGHT_API_SESSION_SAVE_EVERY_TURNS=1`. On ten real threads of several days every fact matched to a message got the right day (84 of 84) instead of 85%, and fewer facts had an error. Threads begun before the update go on in the same document.

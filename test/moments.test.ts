@@ -30,6 +30,21 @@ describe("moments of the Pi helper", () => {
     expect(["git push", "rsync -a a b", "rm file.txt", "git status"].map(risky)).toEqual([false, false, false, false]);
   });
 
+  it("leaves out the card of a tool in the threads of a plugin named in skipCards", async () => {
+    mock.reply((r) => ({ body: r.path.includes("/memories/list") ? { total: 2, limit: 200, offset: 0, items: ["gog", "ripwire"].map((tool) =>
+      ({ id: tool, text: `${tool}: команда`, tags: ["card:howto", `tool:${tool}`], metadata: {} })) } : {} }));
+    const get = async ({ threadId }: { threadId: string }) => {
+      if (threadId === "lost") throw new Error("no such thread");
+      return { originPluginId: threadId === "of-factory" ? "factory" : null };
+    };
+    const harness = await loader.load({ apiUrl: mock.url, bankId: BANK, activeRecall: true, skipCards: "other:gog, factory:ripwire" }, { threads: { get } } as never);
+    const tools = async (threadId: string) =>
+      ((await harness.behavior.callRpc("helperRules", { threadId })) as any).cards.map((c: { tool: string }) => c.tool);
+    expect(await tools("of-factory")).toEqual(["gog"]);
+    expect(await tools("of-owner")).toEqual(["gog", "ripwire"]);
+    expect(await tools("lost")).toEqual(["gog", "ripwire"]);
+  });
+
   it("after a failure keeps typed notes and strong notes that name the tool", async () => {
     recall([
       { text: "gog без пароля зависает", reranker: 0.5, tags: ["kind:lesson"] },

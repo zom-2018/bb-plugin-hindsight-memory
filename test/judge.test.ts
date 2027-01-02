@@ -111,4 +111,36 @@ describe("auto-recall with a list judge", () => {
     await send(harness, "Четвёртый вопрос про резервное копирование");
     expect(blocks(harness).map((b) => b.includes("конец"))).toEqual([false, true]);
   });
+
+  it("falls back to judgeFallbackApiUrl/judgeFallbackModel when all primary models return 429 and pauses 429 primary", async () => {
+    const notes = [
+      { id: "a", text: `Нужная заметка ${LONG} конец-нужной`, project: "proj-other", reranker: 0.2 },
+      { id: "b", text: `Лишняя заметка ${LONG}`, reranker: 0.99 },
+    ];
+    serve(notes, { one: null, two: null, "local-gufo": ["Нужная"] });
+    const harness = await loader.load(
+      {
+        apiUrl: mock.url,
+        bankId: BANK,
+        autoRecall: true,
+        judgeApiUrl: `${mock.url}/v1`,
+        judgeApiKey: "k",
+        judgeModels: "one, two",
+        judgeFallbackApiUrl: `${mock.url}/fallback/v1`,
+        judgeFallbackModel: "local-gufo",
+      },
+      { threads: updateOk } as never,
+    );
+    await send(harness, "Проверь настройку резервного копирования");
+    expect(blocks(harness)[0]).toContain("конец-нужной");
+    expect(blocks(harness)[0]).not.toContain("Лишняя");
+    const firstCalls = asked().map((r) => `${r.path}:${r.body.model}`);
+    expect(firstCalls).toContain("/fallback/v1/chat/completions:local-gufo");
+
+    // On the next message, rate-limited primary models are paused so only fallback is called.
+    const beforeSecond = asked().length;
+    await send(harness, "Ещё один вопрос про резервное копирование");
+    const secondCalls = asked().slice(beforeSecond).map((r) => r.body.model);
+    expect(secondCalls).toEqual(["local-gufo"]);
+  });
 });

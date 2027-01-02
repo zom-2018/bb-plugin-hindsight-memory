@@ -11,6 +11,7 @@ import { briefPoints, briefPrompt, type BriefNote } from "./reflect";
 const VOTE_TIMEOUT_MS = 4000; // 1.3 and 1.7 s median, 2.1 s p95 for the two models measured, without reasoning
 const BRIEF_TIMEOUT_MS = 8000; // GPT-6 Luna: 2.5 s median, 4.1 s at most over 48 first messages
 const PAUSE_MS = 60_000;
+const RATE_LIMIT_PAUSE_MS = 5 * 60_000;
 const MAX_PICKS = 5;
 const MAX_LAST_CHARS = 800;
 const MAX_MESSAGE_CHARS = 1500;
@@ -37,6 +38,17 @@ export interface JudgeConfig {
   judgeModels: string;
   /** The model that writes the summary for the first message of a thread. */
   briefModel?: string;
+  /** Optional fallback OpenAI-compatible API used when all primary models fail or hit 429. */
+  judgeFallbackApiUrl?: string;
+  judgeFallbackApiKey?: string;
+  judgeFallbackModel?: string;
+}
+
+interface JudgeTarget {
+  apiUrl: string;
+  apiKey: string;
+  model: string;
+  fallback?: boolean;
 }
 
 export interface Listed {
@@ -63,27 +75,48 @@ function promptFor(context: { title: string; last: string; message: string }, no
 
 export class ListJudge {
   private readonly breakers = new Map<string, Breaker>();
+  private readonly rateLimitedUntil = new Map<string, number>();
 
   constructor(
     private readonly log: BbPluginApi["log"],
     private readonly cfg: () => JudgeConfig,
   ) {}
 
-  private models(): string[] {
-    const { judgeApiUrl, judgeModels } = this.cfg();
-    return judgeApiUrl.trim() ? judgeModels.split(",").map((m) => m.trim()).filter(Boolean) : [];
+  private primaryTargets(): JudgeTarget[] {
+    const { judgeApiUrl, judgeApiKey, judgeModels } = this.cfg();
+    const apiUrl = judgeApiUrl.trim();
+    if (!apiUrl) return [];
+    return judgeModels
+      .split(",")
+      .map((m) => m.trim())
+      .filter(Boolean)
+      .map((model) => ({ apiUrl, apiKey: judgeApiKey, model }));
+  }
+
+  private fallbackTarget(): JudgeTarget | null {
+    const { judgeFallbackApiUrl, judgeFallbackApiKey, judgeFallbackModel } = this.cfg();
+    const apiUrl = judgeFallbackApiUrl?.trim() ?? "";
+    const model = judgeFallbackModel?.trim() ?? "";
+    if (!apiUrl || !model) return null;
+    return { apiUrl, apiKey: judgeFallbackApiKey ?? "", model, fallback: true };
   }
 
   isOn(): boolean {
-    return this.models().length > 0;
+    return this.primaryTargets().length > 0 || this.fallbackTarget() !== null;
   }
 
   /** The votes, or null when no model answered. Never throws. */
   async pick(threadId: string, context: { title: string; last: string; message: string }, notes: readonly Listed[]): Promise<Verdict | null> {
     if (notes.length === 0) return { agreed: [], disputed: [] };
     const prompt = promptFor(context, notes);
-    const votes = (await Promise.all(this.models().map((model) => this.vote(model, threadId, prompt, notes.length)))).filter((v) => v !== null);
-    if (votes.length === 0) return null;
+    const votes = (await Promise.all(this.primaryTargets().map((target) => this.vote(target, threadId, prompt, notes.length)))).filter((v) => v !== null);
+    if (votes.length === 0) {
+      const fb = this.fallbackTarget();
+      if (!fb) return null;
+      const fbVote = await this.vote(fb, threadId, prompt, notes.length);
+      if (fbVote === null) return null;
+      return { agreed: fbVote, disputed: [] };
+    }
     const chosen = [...new Set(votes.flat())];
     const all = (i: number) => votes.every((v) => v.includes(i));
     return { agreed: chosen.filter(all), disputed: chosen.filter((i) => !all(i)) };
@@ -91,18 +124,27 @@ export class ListJudge {
 
   /** The points of a summary for the first message of a thread; empty when there is nothing to say, null when it is off or failed. Never throws. */
   async brief(threadId: string, message: string, notes: readonly BriefNote[]): Promise<string[] | null> {
-    const { judgeApiUrl, briefModel } = this.cfg();
-    const model = briefModel?.trim();
-    if (!judgeApiUrl.trim() || !model) return null;
+    const { judgeApiUrl, judgeApiKey, briefModel } = this.cfg();
+    const apiUrl = judgeApiUrl.trim();
+    const model = briefModel?.trim() ?? "";
+    const fb = this.fallbackTarget();
+    if ((!apiUrl || !model) && !fb) return null;
     if (notes.length === 0) return [];
-    return this.ask(model, "summary", threadId, briefPrompt(message, notes), 900, BRIEF_TIMEOUT_MS, (answer) => {
+    const prompt = briefPrompt(message, notes);
+    const parse = (answer: string) => {
       if (!answer.trim()) throw new Error("empty answer");
       return briefPoints(answer, notes);
-    });
+    };
+    if (apiUrl && model) {
+      const primary = await this.ask({ apiUrl, apiKey: judgeApiKey, model }, "summary", threadId, prompt, 900, BRIEF_TIMEOUT_MS, parse);
+      if (primary !== null) return primary;
+    }
+    if (!fb) return null;
+    return this.ask(fb, "summary", threadId, prompt, 900, BRIEF_TIMEOUT_MS, parse);
   }
 
-  private vote(model: string, threadId: string, prompt: string, count: number): Promise<number[] | null> {
-    return this.ask(model, "note judge", threadId, prompt, 400, VOTE_TIMEOUT_MS, (answer) => {
+  private vote(target: JudgeTarget, threadId: string, prompt: string, count: number): Promise<number[] | null> {
+    return this.ask(target, "note judge", threadId, prompt, 400, VOTE_TIMEOUT_MS, (answer) => {
       // Not JSON.parse: its error quotes the answer, and the log must not carry notes.
       // GPT-6 Luna sometimes answers {"show":12} without the brackets.
       const show = /"show"\s*:\s*(?:\[([\d\s,]*)\]|(?=\d))(\d*)/.exec(answer)?.slice(1).join("");
@@ -111,32 +153,48 @@ export class ListJudge {
     });
   }
 
-  private async ask<T>(model: string, job: "note judge" | "summary", threadId: string, prompt: string, maxTokens: number, timeoutMs: number, read: (answer: string) => T): Promise<T | null> {
-    const key = `${job} ${model}`;
+  private async ask<T>(target: JudgeTarget, job: "note judge" | "summary", threadId: string, prompt: string, maxTokens: number, timeoutMs: number, read: (answer: string) => T): Promise<T | null> {
+    const baseUrl = target.apiUrl.trim().replace(/\/+$/, "");
+    const key = `${job} ${baseUrl} ${target.model}`;
+    const now = Date.now();
+    if (now < (this.rateLimitedUntil.get(key) ?? 0)) return null;
     const breaker = this.breakers.get(key) ?? new Breaker(2, PAUSE_MS);
     this.breakers.set(key, breaker);
-    if (breaker.isOpen()) return null;
-    const { judgeApiUrl, judgeApiKey } = this.cfg();
+    if (breaker.isOpen(now)) return null;
     try {
-      const response = await fetch(`${judgeApiUrl.trim().replace(/\/+$/, "")}/chat/completions`, {
+      const response = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
           "user-agent": "hindsight-memory",
           "x-opencode-session": `hindsight-memory-${threadId}`, // OpenCode refuses a request without it
-          ...(judgeApiKey ? { authorization: `Bearer ${judgeApiKey}` } : {}),
+          ...(target.apiKey ? { authorization: `Bearer ${target.apiKey}` } : {}),
         },
-        body: JSON.stringify({ model, max_tokens: maxTokens, reasoning_effort: "none", messages: [{ role: "user", content: prompt }] }),
+        body: JSON.stringify({ model: target.model, max_tokens: maxTokens, reasoning_effort: "none", messages: [{ role: "user", content: prompt }] }),
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (!response.ok) throw new Error(`status ${response.status}`);
+      if (!response.ok) {
+        if (response.status === 429 || response.status === 529) {
+          this.rateLimitedUntil.set(key, Date.now() + RATE_LIMIT_PAUSE_MS);
+        }
+        throw new Error(`status ${response.status}`);
+      }
       const body = (await response.json()) as { choices?: Array<{ message?: { content?: string | null } }> };
       const value = read(body.choices?.[0]?.message?.content ?? "");
+      this.rateLimitedUntil.delete(key);
       breaker.success();
       return value;
     } catch (err) {
-      const paused = breaker.failure();
-      this.log.warn(`${job}: no ${job === "summary" ? "answer" : "vote"} ${kv({ model, ...(paused ? { pause_ms: PAUSE_MS } : {}), ...errorFields(err) })}`);
+      const rateLimited = (this.rateLimitedUntil.get(key) ?? 0) > Date.now();
+      const paused = rateLimited ? false : breaker.failure();
+      this.log.warn(
+        `${job}: no ${job === "summary" ? "answer" : "vote"} ${kv({
+          model: target.model,
+          ...(target.fallback ? { fallback: true } : {}),
+          ...(rateLimited ? { pause_ms: RATE_LIMIT_PAUSE_MS } : paused ? { pause_ms: PAUSE_MS } : {}),
+          ...errorFields(err),
+        })}`,
+      );
       return null;
     }
   }

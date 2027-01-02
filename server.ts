@@ -122,6 +122,17 @@ export default async function plugin(bb: BbPluginApi) {
       label: "Auto-recall: models that pick the notes, comma separated; what all chose is shown whole, the rest as one line",
       default: "",
     },
+    judgeFallbackApiUrl: {
+      type: "string",
+      label: "Auto-recall fallback: OpenAI-compatible API used when all primary judge/brief models fail or return 429 (e.g. local Gufo)",
+      default: "",
+    },
+    judgeFallbackApiKey: { type: "string", label: "Auto-recall fallback: key of that API (optional for local)", secret: true, default: "" },
+    judgeFallbackModel: {
+      type: "string",
+      label: "Auto-recall fallback: model id on the fallback API",
+      default: "",
+    },
     activeRecall: {
       type: "boolean",
       label: "Pi helper: recall before a tool's first run, after a failed run, before a risky command and after a compaction",
@@ -359,8 +370,8 @@ export default async function plugin(bb: BbPluginApi) {
     const changed: Record<string, string | number | boolean> = {};
     for (const key of Object.keys(next) as Array<keyof typeof next>) {
       if (next[key] === prev[key]) continue;
-      if (key === "apiKey" || key === "judgeApiKey") changed[key] = next[key] ? "set" : "unset";
-      else if (key === "apiUrl" || key === "topicApiUrl" || key === "judgeApiUrl") changed[key] = originOf(next[key]);
+      if (key === "apiKey" || key === "judgeApiKey" || key === "judgeFallbackApiKey") changed[key] = next[key] ? "set" : "unset";
+      else if (key === "apiUrl" || key === "topicApiUrl" || key === "judgeApiUrl" || key === "judgeFallbackApiUrl") changed[key] = originOf(next[key]);
       else changed[key] = next[key];
     }
     bb.log.info(`settings changed: ${kv(changed)}`);

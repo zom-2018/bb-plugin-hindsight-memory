@@ -9,10 +9,10 @@ import { errorFields, kv } from "./log";
 import { briefPoints, briefPrompt, type BriefNote } from "./reflect";
 
 const VOTE_TIMEOUT_MS = 4000; // 1.3 and 1.7 s median, 2.1 s p95 for the two models measured, without reasoning
-const FALLBACK_VOTE_TIMEOUT_MS = 12_000; // local 95B Gufo (with reasoning tokens) needs ~4-6s on 30-note prompts
+const FALLBACK_VOTE_TIMEOUT_MS = 22_000; // local 95B Gufo (~5.5k prompt + 800-1200 reasoning+JSON tokens takes ~11-16s)
 const BRIEF_TIMEOUT_MS = 8000; // GPT-6 Luna: 2.5 s median, 4.1 s at most over 48 first messages
-const FALLBACK_BRIEF_TIMEOUT_MS = 15_000;
-const FALLBACK_VOTE_MAX_TOKENS = 900;
+const FALLBACK_BRIEF_TIMEOUT_MS = 25_000;
+const FALLBACK_VOTE_MAX_TOKENS = 1_400;
 const PAUSE_MS = 60_000;
 const RATE_LIMIT_PAUSE_MS = 5 * 60_000;
 const MAX_PICKS = 5;

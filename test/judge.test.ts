@@ -143,4 +143,28 @@ describe("auto-recall with a list judge", () => {
     const secondCalls = asked().slice(beforeSecond).map((r) => r.body.model);
     expect(secondCalls).toEqual(["local-gufo"]);
   });
+
+  it("accepts quoted numeric indices like {\"show\":[\"0\",\"1\"]} from small local fallback models", async () => {
+    const notes = [
+      { id: "a", text: `Первая заметка ${LONG} конец-первой`, project: "proj-other", reranker: 0.2 },
+      { id: "b", text: `Вторая заметка ${LONG} конец-второй`, reranker: 0.9 },
+    ];
+    serve(notes, { one: null, "gemma4-e2b": '```json\n{"task":"check","show":["0"]}\n```' });
+    const harness = await loader.load(
+      {
+        apiUrl: mock.url,
+        bankId: BANK,
+        autoRecall: true,
+        judgeApiUrl: `${mock.url}/v1`,
+        judgeApiKey: "k",
+        judgeModels: "one",
+        judgeFallbackApiUrl: `${mock.url}/fallback/v1`,
+        judgeFallbackModel: "gemma4-e2b",
+      },
+      { threads: updateOk } as never,
+    );
+    await send(harness, "Проверь настройку резервного копирования");
+    expect(blocks(harness)[0]).toContain("конец-первой");
+    expect(blocks(harness)[0]).not.toContain("конец-второй");
+  });
 });

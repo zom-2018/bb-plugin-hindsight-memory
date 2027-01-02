@@ -9,7 +9,10 @@ import { errorFields, kv } from "./log";
 import { briefPoints, briefPrompt, type BriefNote } from "./reflect";
 
 const VOTE_TIMEOUT_MS = 4000; // 1.3 and 1.7 s median, 2.1 s p95 for the two models measured, without reasoning
+const FALLBACK_VOTE_TIMEOUT_MS = 12_000; // local 95B Gufo (with reasoning tokens) needs ~4-6s on 30-note prompts
 const BRIEF_TIMEOUT_MS = 8000; // GPT-6 Luna: 2.5 s median, 4.1 s at most over 48 first messages
+const FALLBACK_BRIEF_TIMEOUT_MS = 15_000;
+const FALLBACK_VOTE_MAX_TOKENS = 900;
 const PAUSE_MS = 60_000;
 const RATE_LIMIT_PAUSE_MS = 5 * 60_000;
 const MAX_PICKS = 5;
@@ -140,15 +143,18 @@ export class ListJudge {
       if (primary !== null) return primary;
     }
     if (!fb) return null;
-    return this.ask(fb, "summary", threadId, prompt, 900, BRIEF_TIMEOUT_MS, parse);
+    return this.ask(fb, "summary", threadId, prompt, 1000, FALLBACK_BRIEF_TIMEOUT_MS, parse);
   }
 
   private vote(target: JudgeTarget, threadId: string, prompt: string, count: number): Promise<number[] | null> {
-    return this.ask(target, "note judge", threadId, prompt, 400, VOTE_TIMEOUT_MS, (answer) => {
+    const maxTokens = target.fallback ? FALLBACK_VOTE_MAX_TOKENS : 400;
+    const timeoutMs = target.fallback ? FALLBACK_VOTE_TIMEOUT_MS : VOTE_TIMEOUT_MS;
+    return this.ask(target, "note judge", threadId, prompt, maxTokens, timeoutMs, (answer) => {
       // Not JSON.parse: its error quotes the answer, and the log must not carry notes.
-      // GPT-6 Luna sometimes answers {"show":12} without the brackets.
-      const show = /"show"\s*:\s*(?:\[([\d\s,]*)\]|(?=\d))(\d*)/.exec(answer)?.slice(1).join("");
-      if (show === undefined) throw new Error("no list in the answer");
+      // GPT-6 Luna sometimes answers {"show":12} without the brackets, and small local models
+      // (e.g. Gemma 4 E2B) sometimes quote indices as {"show":["0","1"]}.
+      const show = /"show"\s*:\s*(?:\[([\d\s,"']*)\]|"?(?=\d)(\d+)"?)/.exec(answer)?.slice(1).filter(Boolean).join("");
+      if (show === undefined || !/"show"\s*:/.test(answer)) throw new Error("no list in the answer");
       return [...new Set((show.match(/\d+/g) ?? []).map(Number).filter((i) => i < count))].slice(0, MAX_PICKS);
     });
   }
